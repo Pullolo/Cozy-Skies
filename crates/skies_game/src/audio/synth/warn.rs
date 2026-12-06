@@ -21,9 +21,7 @@ pub struct WarnVoice {
     speaker: [Svf; 2],
     // heartbeat
     hb_ph: f32,
-    hb_env: f32,
-    hb_tone: f32,
-    hb_lp: Svf,
+    hb: Thump,
     g_st: Smooth,
     g_og: Smooth,
     g_hb: Smooth,
@@ -45,9 +43,7 @@ impl WarnVoice {
             og_ph: 0.0,
             speaker: [Svf::default(); 2],
             hb_ph: 0.0,
-            hb_env: 0.0,
-            hb_tone: 0.0,
-            hb_lp: Svf::default(),
+            hb: Thump::default(),
             g_st: Smooth::default(),
             g_og: Smooth::default(),
             g_hb: Smooth::default(),
@@ -80,10 +76,8 @@ impl WarnVoice {
         let g_hb_t = 0.35 * smoothstep(0.3, 0.85, self.grey);
         let hb_rate = lerp(1.5, 2.2, self.grey) / sr;
         let speaker_c = SvfCoef::new(1500.0, 0.6, sr);
-        let hb_c = SvfCoef::new(90.0, 0.7, sr);
         let gate_a = tau_coef(0.004, sr);
         let ga = tau_coef(0.03, sr);
-        let hb_dec = decay_coef(0.06, sr);
         for i in 0..n {
             let g_st = self.g_st.step(g_st_t, ga);
             let g_og = self.g_og.step(g_og_t, ga);
@@ -111,21 +105,17 @@ impl WarnVoice {
                 advance(&mut self.og_ph, f / sr);
                 spk += (sin_turns(self.og_ph) + 0.2 * sin_turns(3.0 * self.og_ph)) * g_og;
             }
-            let mut hb = 0.0;
-            if g_hb > 1e-5 || self.hb_env > 1e-4 {
+            if g_hb > 1e-5 {
                 // lub-dub: two soft low thumps per beat
                 let prev = self.hb_ph;
                 advance(&mut self.hb_ph, hb_rate);
-                let wrapped = self.hb_ph < prev;
-                if wrapped || (prev < 0.28 && self.hb_ph >= 0.28) {
-                    self.hb_env = if wrapped { 1.0 } else { 0.7 };
-                    self.hb_tone = 0.0;
+                if self.hb_ph < prev {
+                    self.hb.hit(1.0, 55.0, 0.045, sr);
+                } else if prev < 0.28 && self.hb_ph >= 0.28 {
+                    self.hb.hit(0.7, 48.0, 0.05, sr);
                 }
-                advance(&mut self.hb_tone, 52.0 / sr);
-                let x = sin_turns(self.hb_tone) * self.hb_env;
-                self.hb_env = flush(self.hb_env * hb_dec);
-                hb = self.hb_lp.lp(x, &hb_c) * g_hb;
             }
+            let hb = self.hb.next() * g_hb;
             let l = self.speaker[0].bp(spk, &speaker_c);
             let r = self.speaker[1].bp(spk, &speaker_c);
             // a little of the raw tone keeps the speaker from sounding too thin

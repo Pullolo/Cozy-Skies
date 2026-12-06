@@ -537,6 +537,10 @@ fn render_script(cockpit: bool) -> (Vec<f32>, Vec<(f32, &'static str)>) {
     let mut a = Aircraft::on_ground(params.clone(), Vec3::ZERO, 90.0);
     let mut bridge = Bridge::new();
     let mut synth = Synth::new(SR);
+    // debugging: solo layers (bits of `L_*`)
+    if let Some(m) = std::env::var("SKIES_AUDIO_LAYERS").ok().and_then(|v| v.parse().ok()) {
+        synth.layers = m;
+    }
     let fps = 60.0;
     let dt = 1.0 / fps;
     let end = 67.0;

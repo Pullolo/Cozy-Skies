@@ -311,3 +311,46 @@ pub fn advance(ph: &mut f32, inc: f32) {
         *ph -= 1.0;
     }
 }
+
+/// Low "thump" voice: each hit excites a ringing resonator with a smooth half-sine pulse, so
+/// overlapping hits just add energy (restarting an oscillator mid-ring would click) and a
+/// new pitch glides in through the filter state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Thump {
+    svf: Svf,
+    c: SvfCoef,
+    t: f32,
+    len: f32,
+    amp: f32,
+    /// Samples left until the ring has died away (~-70 dB)
+    ring: f32,
+}
+
+impl Thump {
+    /// `amp`: approximate peak of the ring, `decay`: its time constant (s)
+    pub fn hit(&mut self, amp: f32, freq: f32, decay: f32, sr: f32) {
+        let f = freq.clamp(15.0, sr * 0.2);
+        self.c = SvfCoef::new(f, (PI * f * decay).max(0.6), sr);
+        self.len = (0.5 * sr / f).max(2.0);
+        self.t = 0.0;
+        // a half-sine pulse rings this band-pass up to ~1.2x its height for Q 3..20
+        self.amp = amp * 0.85;
+        self.ring = self.len + decay * 8.0 * sr;
+    }
+
+    #[inline]
+    pub fn next(&mut self) -> f32 {
+        if self.ring <= 0.0 {
+            return 0.0;
+        }
+        self.ring -= 1.0;
+        let x = if self.t < self.len {
+            let v = self.amp * sin_turns(0.5 * self.t / self.len);
+            self.t += 1.0;
+            v
+        } else {
+            0.0
+        };
+        self.svf.process(x, &self.c).bp
+    }
+}

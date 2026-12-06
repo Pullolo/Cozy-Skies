@@ -27,11 +27,8 @@ pub struct GroundVoice {
     swish_w: Wander,
     joint_ph: f32,
     main_due: f32,
-    // thumps (joints and bumps): decaying low sine + a short click
-    th_env: f32,
-    th_ph: f32,
-    th_inc: f32,
-    th_amp: f32,
+    // thumps (joints and bumps): a ringing low resonator + a short band-passed click
+    thump: Thump,
     click_env: f32,
     click: Svf,
     // screech
@@ -78,10 +75,7 @@ impl GroundVoice {
             swish_w: Wander::default(),
             joint_ph: 0.0,
             main_due: -1.0,
-            th_env: 0.0,
-            th_ph: 0.0,
-            th_inc: 0.0,
-            th_amp: 0.0,
+            thump: Thump::default(),
             click_env: 0.0,
             click: Svf::default(),
             sq_ph: 0.0,
@@ -114,10 +108,7 @@ impl GroundVoice {
     }
 
     fn thump(&mut self, amp: f32, f: f32) {
-        self.th_amp = amp;
-        self.th_inc = f / self.sr;
-        self.th_env = 1.0;
-        self.th_ph = 0.0;
+        self.thump.hit(amp, f, 0.035, self.sr);
         self.click_env = self.click_env.max(amp * 0.6);
     }
 
@@ -156,7 +147,7 @@ impl GroundVoice {
             if self.joint_ph >= 1.0 {
                 self.joint_ph -= 1.0;
                 if joint_amp > 0.01 {
-                    let f = self.rng.range(55.0, 70.0);
+                    let f = self.rng.range(55.0, 70.0) * dop;
                     self.thump(joint_amp * 0.45, f);
                     self.main_due = WHEELBASE / v.max(0.5);
                 }
@@ -164,7 +155,7 @@ impl GroundVoice {
             if self.main_due >= 0.0 {
                 self.main_due -= bs;
                 if self.main_due < 0.0 && joint_amp > 0.01 {
-                    let f = self.rng.range(42.0, 55.0);
+                    let f = self.rng.range(42.0, 55.0) * dop;
                     self.thump(joint_amp, f);
                 }
             }
@@ -172,11 +163,10 @@ impl GroundVoice {
             let bump_rate = rough * (2.0 + 0.6 * v) * bs;
             if self.rng.chance(bump_rate) {
                 let r = self.rng.f();
-                let f = self.rng.range(28.0, 60.0);
+                let f = self.rng.range(28.0, 60.0) * dop;
                 self.thump(rough * (0.2 + 0.8 * r * r) * (0.4 + 0.6 * sp), f);
             }
         }
-        let th_dec = decay_coef(0.035, sr);
         let click_dec = decay_coef(0.004, sr);
         let click_c = SvfCoef::new(850.0 * dop, 1.2, sr);
 
@@ -221,14 +211,11 @@ impl GroundVoice {
                 let sw = 0.6 + 0.4 * self.swish_w.step(&mut self.rng, 4.0, sr);
                 y += self.swish.bp(white, &swish_c) * sw * g_swish;
             }
-            if self.th_env > 1e-4 || self.click_env > 1e-4 {
-                advance(&mut self.th_ph, self.th_inc * dop);
-                let th = sin_turns(self.th_ph) * self.th_env * self.th_amp;
-                let cl = self.click.bp(white, &click_c) * self.click_env;
-                y += (th + cl * 0.5) * g_thump;
-                self.th_env = flush(self.th_env * th_dec);
-                self.click_env = flush(self.click_env * click_dec);
-            }
+            let th = self.thump.next();
+            // the click's envelope shapes the filter input, so its onset stays band-limited
+            let cl = self.click.bp(white * self.click_env, &click_c);
+            self.click_env = flush(self.click_env * click_dec);
+            y += (th + cl * 0.5) * g_thump;
             if g_sq > 1e-5 {
                 advance(&mut self.sq_vib, 6.5 / sr);
                 let wob = self.sq_w.step(&mut self.rng, 5.0, sr);

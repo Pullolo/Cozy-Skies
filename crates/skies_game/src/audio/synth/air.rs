@@ -26,10 +26,7 @@ pub struct AirVoice {
     ecs_pink: Pink,
     // buffet
     buf_lp: [Svf; 2],
-    th_env: f32,
-    th_ph: f32,
-    th_inc: f32,
-    th_amp: f32,
+    thump: Thump,
     // gains
     g_wind_ext: Smooth,
     g_wind_dry: Smooth,
@@ -59,10 +56,7 @@ impl AirVoice {
             ecs: Svf::default(),
             ecs_pink: Pink::default(),
             buf_lp: [Svf::default(); 2],
-            th_env: 0.0,
-            th_ph: 0.0,
-            th_inc: 0.0,
-            th_amp: 0.0,
+            thump: Thump::default(),
             g_wind_ext: Smooth::default(),
             g_wind_dry: Smooth::default(),
             g_hiss: Smooth::default(),
@@ -108,7 +102,6 @@ impl AirVoice {
         let g_buf_dry_t = buf * mix.ck * 0.45;
         // buffet thumps
         let th_rate = if buf > 0.02 { (4.0 + 22.0 * buf) / sr } else { 0.0 };
-        let th_dec = decay_coef(0.05, sr);
 
         let ga = tau_coef(0.04, sr);
         for i in 0..n {
@@ -122,20 +115,13 @@ impl AirVoice {
             let gust = 1.0 + 0.16 * self.gust[0].step(&mut self.rng, 0.6, sr) + 0.07 * self.gust[1].step(&mut self.rng, 3.1, sr);
             let dm = 1.0 + 0.35 * self.drag_w.step(&mut self.rng, 9.0, sr);
 
-            // buffet thump: a decaying low sine with a random pitch
+            // buffet thump: a ringing low resonator hit at a random pitch
             if self.rng.chance(th_rate) {
                 let f = self.rng.range(26.0, 58.0);
-                self.th_inc = f / sr;
-                self.th_amp = (0.4 + 0.6 * self.rng.f()) * (0.5 + 0.5 * buf);
-                self.th_env = 1.0;
-                self.th_ph = 0.0;
+                let amp = (0.4 + 0.6 * self.rng.f()) * (0.5 + 0.5 * buf);
+                self.thump.hit(amp, f, 0.05, sr);
             }
-            let mut thump = 0.0;
-            if self.th_env > 1e-4 {
-                advance(&mut self.th_ph, self.th_inc);
-                thump = sin_turns(self.th_ph) * self.th_env * self.th_amp;
-                self.th_env = flush(self.th_env * th_dec);
-            }
+            let thump = self.thump.next();
 
             let mut out = [0.0f32; 2];
             let mut dry = [0.0f32; 2];
