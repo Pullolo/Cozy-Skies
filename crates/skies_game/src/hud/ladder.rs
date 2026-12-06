@@ -187,7 +187,15 @@ fn aim_marker(h: &Hud, p: &mut Painter, dir: Vec3) {
             let n = vec2(-d.y, d.x);
             let (len, wid) = (20.0 * k, 10.0 * k);
             let base = tip - d * len;
-            p.polyline(&[base + n * wid, tip, base - n * wid, base + d * (len * 0.35)], true, ink);
+            let tri = [base + n * wid, tip, base - n * wid];
+            // solid arrowhead on a slightly larger dark underlay; a halo-less stroke of the
+            // same colour anti-aliases its edges
+            let centre = (tri[0] + tri[1] + tri[2]) / 3.0;
+            let grow = 1.0 + 3.0 * k / wid;
+            let under: Vec<Vec2> = tri.iter().map(|&v| centre + (v - centre) * grow).collect();
+            p.fill_poly(&under, Color::new(0.0, 0.04, 0.02, 0.45));
+            p.fill_poly(&tri, WARM_WHITE);
+            p.polyline(&tri, true, Ink { halo: 0.0, ..ink }.width(1.0 * k));
         }
     }
 }
