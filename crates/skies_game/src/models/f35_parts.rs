@@ -3,8 +3,8 @@
 //! is mirrored. Planform numbers match `skies_core::params::AircraftParams::default()`.
 use super::loft::{self, Foil, Smooth};
 use super::paint;
-use crate::render::mesh::{rgb, MeshBuilder};
-use macroquad::math::{Vec3};
+use crate::render::mesh::{rgb, rgba, MeshBuilder};
+use macroquad::math::Vec3;
 
 // ---------------------------------------------------------------------- wing
 
@@ -247,4 +247,89 @@ pub fn build_petals(m: &mut MeshBuilder, exit: Vec3, r_exit: f32, open: f32) {
         .map(|r| r.iter().map(|p| Vec3::new(exit.x + (p.x - exit.x) * 0.97, exit.y + (p.y - exit.y) * 0.97, p.z)).collect())
         .collect();
     loft::loft(m, &inner, true, Smooth { along: true, around: true, crease_cos: 0.6 }, &mut |_, _, _, _| rgb([0.12, 0.10, 0.09]));
+}
+
+/// Hot section seen through the nozzle: the turbine face and the deep end of the liner, in grey
+/// levels (white = hottest). Drawn unlit; the tint gives the colour and the emission.
+pub fn build_nozzle_glow(m: &mut MeshBuilder, exit: Vec3, r_exit: f32) {
+    let t = macroquad::math::Mat4::from_translation(Vec3::new(exit.x, exit.y, 0.0));
+    // liner just inside the dark one, from the turbine face towards the exit (fading)
+    let prof = [(exit.z - 0.745, (r_exit - 0.12) * 0.985), (exit.z - 0.5, (r_exit - 0.075) * 0.985), (exit.z - 0.2, (r_exit - 0.045) * 0.985)];
+    loft::lathe_z(m, t, &prof, 32, 0.0, Smooth { along: true, around: true, crease_cos: 0.7 }, &mut |i, _| {
+        let v = [0.85, 0.35, 0.0][i.min(2)];
+        rgb([v, v, v])
+    });
+    // turbine face: afterburner spray rings and flameholder in front of a darker hub
+    let zf = exit.z - 0.74;
+    let rf = r_exit - 0.125;
+    let n = 32;
+    let bands = [(0.0, 0.25, 0.35), (0.25, 0.5, 0.75), (0.5, 0.56, 1.0), (0.56, 0.8, 0.7), (0.8, 0.86, 1.0), (0.86, 1.0, 0.8)];
+    for k in 0..n {
+        let a0 = k as f32 / n as f32 * std::f32::consts::TAU;
+        let a1 = (k + 1) as f32 / n as f32 * std::f32::consts::TAU;
+        let p = |a: f32, r: f32| Vec3::new(exit.x + a.cos() * r, exit.y + a.sin() * r, zf);
+        for &(r0, r1, v) in &bands {
+            m.quad(p(a0, rf * r0), p(a1, rf * r0), p(a1, rf * r1), p(a0, rf * r1), rgb([v, v, v]));
+        }
+    }
+}
+
+/// Afterburner plume behind the nozzle (alpha pipeline, unlit, emissive tint): an orange
+/// outer flame, a yellow-white core pinched at the shock diamonds, and the bright diamonds
+/// themselves. `ab` 0..1 scales length and opacity; `time` drives the flicker.
+pub fn build_flame(m: &mut MeshBuilder, exit: Vec3, r_exit: f32, ab: f32, time: f32) {
+    if ab <= 0.01 {
+        return;
+    }
+    let flick = 1.0 + 0.07 * (time * 37.0).sin() + 0.05 * (time * 23.0 + 1.3).sin() + 0.03 * (time * 61.0).sin();
+    let len = r_exit * (3.5 + 6.0 * ab) * flick;
+    let t = macroquad::math::Mat4::from_translation(Vec3::new(exit.x, exit.y, 0.0));
+    let z0 = exit.z - 0.25;
+    let n = 14;
+    let a_scale = ab.min(1.0);
+    // outer plume
+    let outer: Vec<(f32, f32)> = (0..=n)
+        .map(|i| {
+            let s = i as f32 / n as f32;
+            let r = r_exit * (0.93 + 0.12 * (s * 3.0).min(1.0) - 0.9 * s.powf(1.6));
+            (z0 + s * (len + 0.25), r.max(0.02))
+        })
+        .collect();
+    loft::lathe_z(m, t, &outer, 24, 0.0, Smooth { along: true, around: true, crease_cos: -1.0 }, &mut |i, _| {
+        let s = i as f32 / n as f32;
+        let a = a_scale * 0.5 * (1.0 - s).powf(1.2) * (s * 8.0).clamp(0.5, 1.0);
+        let c = [1.0, 0.55 - 0.15 * s, 0.22 - 0.1 * s];
+        rgba(c, a)
+    });
+    // core with diamond pinches
+    let spacing = r_exit * 2.1;
+    let core_len = len * 0.72;
+    let nc = 28;
+    let core: Vec<(f32, f32)> = (0..=nc)
+        .map(|i| {
+            let s = i as f32 / nc as f32;
+            let d = s * core_len;
+            let pinch = 0.72 + 0.28 * (std::f32::consts::PI * d / spacing).cos().abs();
+            (z0 + 0.1 + d, (r_exit * 0.68 * (1.0 - s.powf(1.4)) * pinch).max(0.01))
+        })
+        .collect();
+    loft::lathe_z(m, t, &core, 20, 0.0, Smooth { along: true, around: true, crease_cos: -1.0 }, &mut |i, _| {
+        let s = i as f32 / nc as f32;
+        rgba([1.0, 0.86 - 0.2 * s, 0.55 - 0.25 * s], a_scale * 0.55 * (1.0 - s))
+    });
+    // shock diamonds: small bright double cones on the axis
+    for k in 0..4 {
+        let zc = z0 + 0.1 + spacing * (k as f32 + 0.5);
+        if zc > z0 + core_len {
+            break;
+        }
+        let rd = r_exit * (0.26 - 0.04 * k as f32);
+        let hl = spacing * 0.32;
+        let prof = [(zc - hl, 0.01), (zc - hl * 0.5, rd * 0.62), (zc, rd), (zc + hl * 0.5, rd * 0.62), (zc + hl, 0.01)];
+        let fade = a_scale * (0.42 - 0.08 * k as f32) * (0.9 + 0.1 * (time * 47.0 + k as f32).sin());
+        loft::lathe_z(m, t, &prof, 16, 0.0, Smooth { along: true, around: true, crease_cos: -1.0 }, &mut |i, _| {
+            let edge = if i == 0 || i == 3 { 0.35 } else { 1.0 };
+            rgba([1.0, 0.88, 0.62], fade * edge)
+        });
+    }
 }

@@ -5,7 +5,7 @@
 //! Every rigid part is one static mesh built in `new`, placed per frame with a Mat4 about its
 //! hinge. Left-hand parts are mirrored meshes; their transforms are the right-hand transform
 //! conjugated by the X mirror (`mirror_m`).
-use super::{f35_body as body, f35_gear as gear, f35_parts as parts, loft};
+use super::{f35_body as body, f35_cockpit as pit, f35_gear as gear, f35_parts as parts, loft};
 use crate::render::gpu::{DrawParams, Environment, Gpu, GpuMesh, View};
 use crate::render::mesh::MeshBuilder;
 use macroquad::math::{Mat4, Quat, Vec3};
@@ -136,9 +136,17 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     body::smoothstep(e0, e1, x)
 }
 
+/// Nozzle petal meshes from closed to fully open
+const PETAL_STEPS: usize = 9;
+
 pub struct JetModel {
     body: GpuMesh,
     gear: GearRig,
+    petals: Vec<GpuMesh>,
+    glow: GpuMesh,
+    pit: GpuMesh,
+    screens: GpuMesh,
+    pilot: GpuMesh,
     glass: GpuMesh,
     lef: Hinged,
     flaperon: Hinged,
@@ -179,9 +187,16 @@ impl JetModel {
         m.append(&right);
         m.append(&loft::mirrored(&right));
         parts::build_nozzle_shroud(&mut m, params.nozzle, params.nozzle_radius);
-        let mut petals = MeshBuilder::new();
-        parts::build_petals(&mut petals, params.nozzle, params.nozzle_radius, 0.0);
-        m.append(&petals);
+        // nozzle petals at a few openings (picked per frame) and the hot section behind them
+        let petals: Vec<GpuMesh> = (0..PETAL_STEPS)
+            .map(|k| {
+                let mut b = MeshBuilder::new();
+                parts::build_petals(&mut b, params.nozzle, params.nozzle_radius, k as f32 / (PETAL_STEPS - 1) as f32);
+                gpu.upload(&b)
+            })
+            .collect();
+        let mut glow = MeshBuilder::new();
+        parts::build_nozzle_glow(&mut glow, params.nozzle, params.nozzle_radius);
         let mut glass = MeshBuilder::new();
         body::build_glass(&mut glass, &canopy);
 
@@ -195,6 +210,14 @@ impl JetModel {
         let mut rud = MeshBuilder::new();
         let (ro, ra) = parts::build_rudder(&mut rud);
 
+        // ---------------------------------------------------------- cockpit
+        let mut pit_m = MeshBuilder::new();
+        pit::build_cockpit(&mut pit_m);
+        let mut screens = MeshBuilder::new();
+        pit::build_screens(&mut screens);
+        let mut pilot = MeshBuilder::new();
+        pit::build_pilot(&mut pilot);
+
         // ---------------------------------------------------------- landing gear
         gear::build_bays(&mut m);
         let gear = Self::build_gear(gpu, params);
@@ -206,6 +229,11 @@ impl JetModel {
         JetModel {
             body: gpu.upload(&m),
             gear,
+            petals,
+            glow: gpu.upload(&glow),
+            pit: gpu.upload(&pit_m),
+            screens: gpu.upload(&screens),
+            pilot: gpu.upload(&pilot),
             glass: gpu.upload(&glass),
             lef: Hinged::new(gpu, &lef, lo, la),
             flaperon: Hinged::new(gpu, &flp, fo, fa),
@@ -330,7 +358,6 @@ impl JetModel {
 
     /// Opaque parts at `model` (body -> world). `cockpit`: the camera is at the pilot's eye.
     pub fn draw(&self, gpu: &mut Gpu, view: &View, env: &Environment, model: Mat4, pose: &JetPose, cockpit: bool) {
-        let _ = (cockpit, &self.params);
         let s = &pose.surfaces;
         gpu.draw(&self.body, view, env, model, &SKIN, false);
         // leading-edge flaps droop with the flaps (rotation about the outboard axis: - = down)
@@ -341,14 +368,51 @@ impl JetModel {
         // rudders: + = trailing edges right; the airbrake toes them out (split rudders)
         let split = s.airbrake * 0.45;
         Self::draw_pair(gpu, view, env, model, &self.rudder, s.rudder + split, -s.rudder + split, &SKIN);
-        self.draw_gear(gpu, view, env, model, pose, gpu.in_shadow_pass());
+        let shadow = gpu.in_shadow_pass();
+        self.draw_gear(gpu, view, env, model, pose, shadow);
+        if !shadow {
+            // cockpit (seen through the glass from outside too); the pilot only from outside
+            let pit_p = DrawParams { gloss: 0.1, cast_shadow: false, ..Default::default() };
+            gpu.draw(&self.pit, view, env, model, &pit_p, false);
+            let glow = 0.8 + 0.5 * env.night;
+            gpu.draw(&self.screens, view, env, model, &DrawParams { tint: [glow, glow, glow, 1.0], unlit: 1.0, cast_shadow: false, ..Default::default() }, false);
+            if !cockpit {
+                gpu.draw(&self.pilot, view, env, model, &pit_p, false);
+            }
+        }
+        // nozzle: the petals close as thrust rises to military power and open again in
+        // afterburner; the hot section glows with spool and afterburner
+        let ab = pose.afterburner.clamp(0.0, 1.0);
+        let open = (ab + (1.0 - pose.spool.clamp(0.0, 1.0)) * 0.55).clamp(0.0, 1.0);
+        let k = (open * (PETAL_STEPS - 1) as f32).round() as usize;
+        gpu.draw(&self.petals[k.min(PETAL_STEPS - 1)], view, env, model, &SKIN, false);
+        if !shadow {
+            // a dull red heat glow deep inside (visible mostly at night), bright in afterburner
+            let spool = pose.spool.clamp(0.0, 1.0);
+            let flick = 1.0 + 0.08 * ab * (pose.time * 41.0).sin();
+            let e = ((0.05 + 0.2 * spool * spool) * (1.0 + 3.0 * env.night) + 2.2 * ab) * flick;
+            let tint = [e, e * (0.3 + 0.35 * ab), e * (0.1 + 0.3 * ab), 1.0];
+            gpu.draw(&self.glow, view, env, model, &DrawParams { tint, unlit: 1.0, cast_shadow: false, ..Default::default() }, false);
+        }
     }
 
     /// Translucent parts (canopy glass, afterburner flame); call after the opaque scene
     pub fn draw_alpha(&self, gpu: &mut Gpu, view: &View, env: &Environment, model: Mat4, pose: &JetPose, cockpit: bool) {
-        let _ = pose;
-        if !cockpit {
-            gpu.draw(&self.glass, view, env, model, &DrawParams { rim: 0.9, gloss: 0.9, ..Default::default() }, true);
+        let mut flame = MeshBuilder::new();
+        parts::build_flame(&mut flame, self.params.nozzle, self.params.nozzle_radius, pose.afterburner, pose.time);
+        let flame_p = DrawParams { tint: [1.7, 1.55, 1.45, 1.0], unlit: 1.0, cast_shadow: false, receive_shadow: false, ..Default::default() };
+        let glass_p = DrawParams { rim: 0.9, gloss: 0.9, ..Default::default() };
+        // farther first (no depth writes in the alpha pass)
+        let d_glass = (model.transform_point3(Vec3::new(0.0, 1.0, -4.8)) - view.eye).length();
+        let d_flame = (model.transform_point3(self.params.nozzle + Vec3::Z * 2.0) - view.eye).length();
+        // from inside only a faint tint of the gold coating
+        let glass_p = if cockpit { DrawParams { tint: [1.0, 1.0, 1.0, 0.16], rim: 0.0, gloss: 0.3, ..glass_p } } else { glass_p };
+        if d_flame > d_glass {
+            gpu.draw_builder(&flame, view, env, model, &flame_p, 1);
+        }
+        gpu.draw(&self.glass, view, env, model, &glass_p, true);
+        if d_flame <= d_glass {
+            gpu.draw_builder(&flame, view, env, model, &flame_p, 1);
         }
     }
 }

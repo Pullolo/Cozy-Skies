@@ -411,6 +411,10 @@ pub fn build_fuselage(m: &mut MeshBuilder) {
         if tags[i].is_none() && tags.get(i + 1).copied().flatten().is_none() && bay_hole(zs[i], zs[i + 1], hmin) {
             return [0, 0, 0, 0];
         }
+        // the cockpit tub under the glass
+        if hmin >= I_T && c.z > CANOPY_FRONT && c.z < CANOPY_AFT {
+            return crate::render::mesh::rgb(paint::COCKPIT);
+        }
         paint::skin(c, n)
     });
 }
