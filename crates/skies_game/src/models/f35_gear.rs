@@ -7,7 +7,6 @@ use super::loft::{self, Smooth};
 use super::paint;
 use crate::render::mesh::{rgb, MeshBuilder};
 use macroquad::math::{Mat4, Quat, Vec2, Vec3};
-use skies_core::params::GearDef;
 
 /// Nose leg trunnion (pivot of the forward retraction)
 pub const NOSE_TRUNNION: Vec3 = Vec3::new(0.0, -0.40, -5.40);
@@ -15,11 +14,17 @@ pub const NOSE_TRUNNION: Vec3 = Vec3::new(0.0, -0.40, -5.40);
 pub const MAIN_TRUNNION: Vec3 = Vec3::new(1.17, -0.36, 0.55);
 /// Main wheel centre sits this far outboard of the leg's axle hub
 pub const MAIN_HUB_OFFSET: f32 = 0.16;
-/// Retraction angles (rad) and how much each leg shortens when stowed (m)
-pub const NOSE_RETRACT: f32 = 97.0 * std::f32::consts::PI / 180.0;
+/// Retraction angles (rad; nose about +X: forwards, right main about +Z: inwards) and how much
+/// each leg shortens when stowed (m)
+pub const NOSE_RETRACT: f32 = 103.0 * std::f32::consts::PI / 180.0;
 pub const NOSE_SHORTEN: f32 = 0.35;
-pub const MAIN_RETRACT: f32 = -90.0 * std::f32::consts::PI / 180.0;
+pub const MAIN_RETRACT: f32 = -95.0 * std::f32::consts::PI / 180.0;
 pub const MAIN_SHORTEN: f32 = 0.45;
+/// Door opening angles (rad, right side, about +Z): nose doors (outer hinge), main wheel door
+/// (inner hinge, belly) and main side door (lower hinge, hangs inboard of the leg)
+pub const NOSE_DOOR_OPEN: f32 = 88.0 * std::f32::consts::PI / 180.0;
+pub const MAIN_DOOR_OPEN: f32 = -100.0 * std::f32::consts::PI / 180.0;
+pub const SIDE_DOOR_OPEN: f32 = -118.0 * std::f32::consts::PI / 180.0;
 
 /// Rotation taking -Y to `d`
 pub fn down_to(d: Vec3) -> Quat {
@@ -73,8 +78,8 @@ pub fn build_nose_upper(m: &mut MeshBuilder) {
     // collar and the trunnion cross tube
     loft::rod(m, Vec3::new(0.0, -0.55, 0.0), Vec3::new(0.0, -0.62, 0.0), 0.08, 12, rgb([0.62, 0.63, 0.63]));
     loft::rod(m, Vec3::new(-0.16, 0.0, 0.0), Vec3::new(0.16, 0.0, 0.0), 0.05, 10, white);
-    // drag brace going aft-up
-    loft::beam(m, Vec3::new(0.0, -0.30, 0.02), Vec3::new(0.0, 0.02, 0.55), 0.06, 0.05, Vec3::X, white);
+    // drag brace going forward-up into the bay
+    loft::beam(m, Vec3::new(0.0, -0.30, -0.02), Vec3::new(0.0, 0.05, -0.45), 0.06, 0.05, Vec3::X, white);
     // taxi / landing lights on the strut (lens faces forward)
     loft::boxed(m, Mat4::from_translation(Vec3::new(0.0, -0.40, -0.085)), Vec3::new(0.06, 0.035, 0.03), rgb([0.75, 0.76, 0.76]));
     loft::boxed(m, Mat4::from_translation(Vec3::new(0.0, -0.40, -0.117)), Vec3::new(0.045, 0.025, 0.004), rgb([0.92, 0.93, 0.88]));
@@ -129,7 +134,7 @@ pub fn build_main_lower(m: &mut MeshBuilder) {
 /// Bay interior: open box from the loft hole up to a ceiling at `ceil`. `edge(z)` gives the
 /// hole's cross-section polyline (right side, x/y) at z; walls are lofted between the hole and
 /// the ceiling.
-fn bay_box(m: &mut MeshBuilder, z0: f32, z1: f32, ceil: f32, edge: &dyn Fn(f32) -> Vec<Vec2>, mirror_x: bool) {
+fn bay_box(m: &mut MeshBuilder, z0: f32, z1: f32, ceil: f32, edge: &dyn Fn(f32) -> Vec<Vec2>) {
     let col = rgb(paint::BAY);
     let dark = rgb(shade3(paint::BAY, 0.78));
     let e0 = edge(z0);
@@ -157,7 +162,6 @@ fn bay_box(m: &mut MeshBuilder, z0: f32, z1: f32, ceil: f32, edge: &dyn Fn(f32) 
         let z = z0 + (z1 - z0) * k as f32 / n as f32;
         loft::boxed(m, Mat4::from_translation(Vec3::new((xa + xb) * 0.5, ceil - 0.025, z)), Vec3::new((xb - xa) * 0.5, 0.025, 0.02), col);
     }
-    let _ = mirror_x;
 }
 
 fn shade3(c: [f32; 3], f: f32) -> [f32; 3] {
@@ -171,13 +175,13 @@ pub fn build_bays(m: &mut MeshBuilder) {
         let h = body::half_section(z, Mode::Fore);
         vec![Vec2::new(-h[1].x, h[1].y), Vec2::new(0.0, h[0].y), Vec2::new(h[1].x, h[1].y)]
     };
-    bay_box(m, NOSE_BAY.0, NOSE_BAY.1, 0.08, &nose_edge, false);
+    bay_box(m, NOSE_BAY.0, NOSE_BAY.1, 0.14, &nose_edge);
     let main_edge = |z: f32| -> Vec<Vec2> {
         let h = body::half_section(z, Mode::Cowl);
         h[1..=I_L].to_vec()
     };
     let mut r = MeshBuilder::new();
-    bay_box(&mut r, MAIN_BAY.0, MAIN_BAY.1, -0.30, &main_edge, true);
+    bay_box(&mut r, MAIN_BAY.0, MAIN_BAY.1, -0.30, &main_edge);
     m.append(&r);
     m.append(&loft::mirrored(&r));
 }
@@ -227,22 +231,24 @@ pub fn door_panel(m: &mut MeshBuilder, edge: &[Vec2], z0: f32, z1: f32, tooth: f
     }
 }
 
-/// Right main wheel door (belly part of the bay, hinged at its inner edge) and its hinge
+/// Right main wheel door (belly part of the bay, hinged at its inner edge): returns the hinge
+/// point and axis
 pub fn build_main_door(m: &mut MeshBuilder) -> (Vec3, Vec3) {
     let zc = (MAIN_BAY.0 + MAIN_BAY.1) * 0.5;
     let h = body::half_section(zc, Mode::Cowl);
-    let edge: Vec<Vec2> = h[1..I_B].to_vec();
+    let edge: Vec<Vec2> = h[1..=I_B].to_vec();
     door_panel(m, &edge, MAIN_BAY.0, MAIN_BAY.1, 0.06, 0.004);
     (Vec3::new(h[1].x, h[1].y, zc), Vec3::Z)
 }
 
-/// Right main leg door: covers the slot up the fuselage side in the stowed pose; returned in
-/// body coordinates of the stowed pose (jet.rs moves it with the leg)
-pub fn build_main_leg_door(m: &mut MeshBuilder) {
+/// Right main side door (lower side of the bay where the leg passes, hinged at its lower
+/// edge): returns the hinge point and axis
+pub fn build_side_door(m: &mut MeshBuilder) -> (Vec3, Vec3) {
     let zc = (MAIN_BAY.0 + MAIN_BAY.1) * 0.5;
     let h = body::half_section(zc, Mode::Cowl);
-    let edge: Vec<Vec2> = h[I_B - 1..=I_L].to_vec();
-    door_panel(m, &edge, MAIN_BAY.0 + 0.02, MAIN_BAY.1 - 0.02, 0.05, 0.004);
+    let edge: Vec<Vec2> = h[I_B..=I_L].to_vec();
+    door_panel(m, &edge, MAIN_BAY.0, MAIN_BAY.1, 0.05, 0.004);
+    (Vec3::new(h[I_B].x, h[I_B].y, zc), Vec3::Z)
 }
 
 /// Right nose door (half the nose bay, hinged at its outer edge) and its hinge point
@@ -273,11 +279,8 @@ pub fn build_nose_door(m: &mut MeshBuilder) -> (Vec3, Vec3) {
         }
         loft::loft(m, &rings, false, Smooth { along: false, around: true, crease_cos: 0.9 }, &mut |_, _, _, _| col);
     }
-    let hz = body::half_section(zc, Mode::Fore);
-    (Vec3::new(hz[1].x, hz[1].y, zc), Vec3::Z)
-}
-
-/// Physics wheel centre of a leg at compression `c`
-pub fn wheel_centre(g: &GearDef, c: f32) -> Vec3 {
-    g.attach - Vec3::Y * (g.length - c)
+    // hinge along the outer edge (the hole widens aft)
+    let a = Vec3::new(h0[1].x, h0[1].y, NOSE_BAY.0);
+    let b = Vec3::new(h1[1].x, h1[1].y, NOSE_BAY.1);
+    (a, (b - a).normalize())
 }

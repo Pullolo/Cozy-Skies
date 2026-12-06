@@ -1,5 +1,6 @@
 //! Procedural models (everything is built in code).
 mod f35_body;
+mod f35_gear;
 mod f35_parts;
 pub mod jet;
 mod loft;
