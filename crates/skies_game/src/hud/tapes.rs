@@ -42,8 +42,10 @@ fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
     let (x0, x1) = (sx.min(out) - 3.0, sx.max(out) + 3.0);
     let windows = [h.rect(x0, -half, x1, -gap), h.rect(x0, gap, x1, half)];
     let span = half / t.ppu + t.minor;
-    let i0 = ((t.value - span) / t.minor).floor() as i64;
-    let i1 = ((t.value + span) / t.minor).ceil() as i64;
+    // a diverged simulation must not turn into a huge loop
+    let value = if t.value.is_finite() { t.value.clamp(-1e6, 1e6) } else { 0.0 };
+    let i0 = ((value - span) / t.minor).floor() as i64;
+    let i1 = ((value + span) / t.minor).ceil() as i64;
     for w in windows {
         p.set_clip(Some(w));
         p.line(h.at(sx, -half), h.at(sx, half), ink);
@@ -52,7 +54,7 @@ fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
             if t.min_value.is_some_and(|lo| m < lo - 1e-3) {
                 continue;
             }
-            let y = (t.value - m) * t.ppu;
+            let y = (value - m) * t.ppu;
             let major = i.rem_euclid(t.major as i64) == 0;
             let len = if major { MAJOR_LEN } else { MINOR_LEN };
             p.line(h.at(sx, y), h.at(sx + t.side * len, y), ink);
@@ -119,7 +121,7 @@ pub(super) fn altitude(h: &Hud, p: &mut Painter) {
 
 pub(super) fn heading(h: &Hud, p: &mut Painter) {
     let ink = h.ink;
-    let hdg = h.a.tele.heading.rem_euclid(360.0);
+    let hdg = if h.a.tele.heading.is_finite() { h.a.tele.heading.rem_euclid(360.0) } else { 0.0 };
     // design y for the top placement, mirrored for the bottom one
     let sy = if h.hdg_top { 1.0 } else { -1.0 };
     let y = |v: f32| v * sy;

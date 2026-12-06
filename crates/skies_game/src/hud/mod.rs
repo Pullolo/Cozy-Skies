@@ -68,8 +68,8 @@ mod layout {
     pub const BOX_IN: f32 = 13.0;
     pub const SPEED_BOX_W: f32 = 68.0;
     pub const ALT_BOX_W: f32 = 82.0;
-    /// Heading tape: label row, tick base, caret, readout box centre (top placement; the
-    /// bottom placement mirrors them)
+    /// Heading tape: label row, tick base (the caret sits just below it), readout box centre
+    /// (top placement; the bottom placement mirrors them)
     pub const HDG_LABEL_Y: f32 = -272.0;
     pub const HDG_BASE_Y: f32 = -251.0;
     pub const HDG_BOX_Y: f32 = -228.0;
@@ -141,7 +141,8 @@ impl<'a> Hud<'a> {
         Some(vec2((n.x * 0.5 + 0.5) * self.s.screen_w, (1.0 - (n.y * 0.5 + 0.5)) * self.s.screen_h))
     }
 
-    /// Field the projected symbols (ladder, FPM) are clipped to
+    /// Field the projected symbols (ladder, FPM) are clipped to: between the tape spines,
+    /// from the heading readout to just above the lower readout rows
     pub fn field(&self) -> Rect {
         use layout::*;
         let x = SPINE_X - 16.0;
