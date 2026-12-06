@@ -74,6 +74,11 @@ impl FlightCam {
                 self.fov = 55f32.to_radians();
             }
         }
+        // reference shots: a narrow field of view for near-orthographic views
+        static FOV: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+        if let Some(fov) = *FOV.get_or_init(|| std::env::var("SKIES_FOV").ok().and_then(|v| v.parse::<f32>().ok())) {
+            self.fov = fov.clamp(0.5, 120.0).to_radians();
+        }
         // never below the ground
         let g = terrain.surface_height(self.eye.x, self.eye.z) + 0.6;
         if self.eye.y < g && matches!(self.mode, CamMode::Chase | CamMode::Orbit { .. }) {

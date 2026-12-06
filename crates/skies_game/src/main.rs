@@ -160,6 +160,7 @@ async fn main() {
         gpu.begin_scene(0, 0, (sw * dpi) as i32, (sh * dpi) as i32);
         scene.draw_opaque(&mut gpu, &view);
         jet.draw(&mut gpu, &view, &env, model, &pose, cockpit);
+        jet.draw_alpha(&mut gpu, &view, &env, model, &pose, cockpit);
         gpu.end_scene();
         gpu.finish_frame(&scene.grade, sim_time);
 
