@@ -199,4 +199,5 @@ async fn main() {
         }
         next_frame().await;
     }
+    audio::shutdown();
 }
