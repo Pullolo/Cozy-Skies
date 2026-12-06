@@ -38,11 +38,13 @@ impl Light {
     }
 }
 
-pub const WHITE: [f32; 3] = [1.0, 0.95, 0.84];
-pub const GREEN: [f32; 3] = [0.25, 1.0, 0.45];
-pub const RED: [f32; 3] = [1.0, 0.16, 0.10];
-pub const BLUE: [f32; 3] = [0.28, 0.45, 1.0];
-pub const YELLOW: [f32; 3] = [1.0, 0.78, 0.20];
+// Colours are scaled so the brightest channel times the 1.7 emissive tint lands just above
+// 1.0: brighter values would clip in the 8-bit target and shift the hue (green -> cyan).
+pub const WHITE: [f32; 3] = [0.60, 0.57, 0.50];
+pub const GREEN: [f32; 3] = [0.10, 0.60, 0.26];
+pub const RED: [f32; 3] = [0.60, 0.08, 0.05];
+pub const BLUE: [f32; 3] = [0.15, 0.25, 0.60];
+pub const YELLOW: [f32; 3] = [0.60, 0.45, 0.09];
 
 /// Colour of a light for the viewer at `eye` at time `t` (None = not visible / dark)
 fn shade(l: &Light, eye: Vec3, t: f32) -> Option<[f32; 3]> {
@@ -88,7 +90,7 @@ pub fn draw(gpu: &mut Gpu, view: &View, env: &Environment, lights: &[Light], t: 
         if d > l.range || d < 0.3 {
             continue;
         }
-        let r = l.size.max(d * k * 1.5);
+        let r = l.size.max(d * k * 1.25);
         if !view.sphere_visible(l.pos, r) {
             continue;
         }

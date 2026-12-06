@@ -6,6 +6,7 @@ use super::Stats;
 use crate::render::gpu::{DrawParams, Environment, Gpu, GpuChunk, GpuMesh, View};
 use crate::render::mesh::{rgb, rgba, shade, MeshBuilder, MeshChunk, Vertex};
 use macroquad::math::{Mat4, Vec3};
+use skies_core::noise::value2;
 use skies_core::terrain::Terrain;
 
 /// Terrain tile size in grid cells (40 * 25 m = 1 km)
@@ -20,13 +21,15 @@ const LAZY: [(f32, f32); 2] = [(2900.0, 4200.0), (6000.0, 7600.0)];
 pub struct GroundColors {
     /// mips[l] has (n >> l)^2 entries
     mips: Vec<Vec<[f32; 3]>>,
+    /// hard[l]: the LOD cell is plain field (flat colour, crisp edges)
+    hard: Vec<Vec<bool>>,
     n: usize,
 }
 
 impl GroundColors {
     pub fn build(t: &Terrain, land: &Land) -> GroundColors {
         let n = t.n - 1;
-        let mut base = vec![[0.0f32; 3]; n * n];
+        let mut base = vec![([0.0f32; 3], false); n * n];
         let threads = 4;
         let rows_per = n.div_ceil(threads);
         std::thread::scope(|s| {
@@ -51,7 +54,16 @@ impl GroundColors {
                 });
             }
         });
-        let mut mips = vec![base];
+        let mut mips = vec![base.iter().map(|b| b.0).collect::<Vec<_>>()];
+        let mut hard = vec![base.iter().map(|b| b.1).collect::<Vec<_>>()];
+        let mut m = n;
+        for _ in 1..4 {
+            let prev = hard.last().unwrap();
+            let h = m / 2;
+            let next: Vec<bool> = (0..h * h).map(|k| (k % h, k / h)).map(|(i, j)| [(0, 0), (1, 0), (0, 1), (1, 1)].iter().all(|&(di, dj)| prev[(j * 2 + dj) * m + i * 2 + di])).collect();
+            hard.push(next);
+            m = h;
+        }
         let mut m = n;
         for _ in 1..4 {
             let prev = mips.last().unwrap();
@@ -70,7 +82,14 @@ impl GroundColors {
             mips.push(next);
             m = h;
         }
-        GroundColors { mips, n }
+        GroundColors { mips, hard, n }
+    }
+
+    /// The LOD cell at grid vertex (i, j) is plain field
+    pub fn hard(&self, l: usize, i: usize, j: usize) -> bool {
+        let m = self.n >> l;
+        let (ci, cj) = ((i >> l).min(m - 1), (j >> l).min(m - 1));
+        self.hard[l][cj * m + ci]
     }
 
     /// Colour of the LOD cell whose lower corner is grid vertex (i, j) at LOD level `l`
@@ -134,10 +153,19 @@ fn tile_mesh(t: &Terrain, colors: &GroundColors, tx: usize, tz: usize, lod: usiz
         let mut i = i0;
         while i < i1 {
             let inx = (i + step).min(i1);
-            let a = (v(i, j), rgb(colors.vertex(lod, i, j)));
-            let b = (v(inx, j), rgb(colors.vertex(lod, inx, j)));
-            let c = (v(inx, jn), rgb(colors.vertex(lod, inx, jn)));
-            let d = (v(i, jn), rgb(colors.vertex(lod, i, jn)));
+            // plain field cells: flat colour (crisp edges) with a gentle in-field gradient
+            let flat = (lod <= 1 && colors.hard(lod, i, j)).then(|| colors.at(lod, i, j));
+            let col = |i: usize, j: usize| match flat {
+                Some(c) => {
+                    let p = v(i, j);
+                    rgb(shade(c, 0.95 + 0.1 * (value2(p.x / 140.0, p.z / 140.0, 31) * 0.5 + 0.5)))
+                }
+                None => rgb(colors.vertex(lod, i, j)),
+            };
+            let a = (v(i, j), col(i, j));
+            let b = (v(inx, j), col(inx, j));
+            let c = (v(inx, jn), col(inx, jn));
+            let d = (v(i, jn), col(i, jn));
             // diagonal a-c, matching Terrain::height; counter-clockwise seen from above.
             // Faceted lighting (face normals), smooth colours.
             for tri in [[a, c, b], [a, d, c]] {
@@ -332,9 +360,9 @@ fn far_color(t: &Terrain, land: &Land, p: Vec3, ny: f32) -> [f32; 3] {
     let n = t.n - 1;
     let i = (((p.x - t.origin.x) / t.cell).max(0.0) as usize).min(n - 1);
     let j = (((p.z - t.origin.y) / t.cell).max(0.0) as usize).min(n - 1);
-    let c = land.ground_color(t, i, j, p.x, p.z, p.y, ny);
+    let c = land.ground_color(t, i, j, p.x, p.z, p.y, ny).0;
     // coarse facets would look too contrasty: soften towards the average landscape tone
-    mix3(c, [0.36, 0.46, 0.27], 0.15)
+    mix3(c, [0.34, 0.42, 0.26], 0.15)
 }
 
 fn water_mesh(t: &Terrain) -> MeshBuilder {

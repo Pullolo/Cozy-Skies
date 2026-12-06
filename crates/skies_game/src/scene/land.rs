@@ -30,16 +30,16 @@ pub enum Crop {
 impl Crop {
     pub fn color(self, v: f32) -> [f32; 3] {
         let c = match self {
-            Crop::Meadow => [0.40, 0.55, 0.25],
-            Crop::Wheat => [0.72, 0.64, 0.40],
-            Crop::Barley => [0.66, 0.63, 0.42],
-            Crop::Rapeseed => [0.76, 0.72, 0.32],
-            Crop::Ploughed => [0.45, 0.37, 0.28],
-            Crop::GreenCrop => [0.34, 0.49, 0.22],
-            Crop::YoungCrop => [0.47, 0.57, 0.30],
-            Crop::Fallow => [0.56, 0.55, 0.39],
+            Crop::Meadow => [0.36, 0.47, 0.24],
+            Crop::Wheat => [0.64, 0.58, 0.39],
+            Crop::Barley => [0.60, 0.58, 0.41],
+            Crop::Rapeseed => [0.66, 0.62, 0.31],
+            Crop::Ploughed => [0.43, 0.37, 0.30],
+            Crop::GreenCrop => [0.30, 0.42, 0.21],
+            Crop::YoungCrop => [0.42, 0.49, 0.29],
+            Crop::Fallow => [0.51, 0.50, 0.37],
         };
-        let f = 0.94 + 0.12 * v;
+        let f = 0.93 + 0.14 * v;
         [c[0] * f, c[1] * f, c[2] * f]
     }
 }
@@ -52,6 +52,10 @@ pub struct Fields {
     row_band: Vec<u32>,
     /// per band: field column index of every cell column
     band_cols: Vec<Vec<u16>>,
+    /// per band: first and end cell row
+    band_rows: Vec<(u32, u32)>,
+    /// per band, per field: first and end cell column
+    spans: Vec<Vec<(u32, u32)>>,
     seed: u32,
 }
 
@@ -59,6 +63,7 @@ impl Fields {
     fn new(n: usize, seed: u32) -> Fields {
         let mut rng = Rng::new(seed as u64 ^ 0xF1E1D5);
         let mut row_band = vec![0u32; n];
+        let mut band_rows = Vec::new();
         let mut band = 0u32;
         let mut j = 0usize;
         while j < n {
@@ -66,12 +71,15 @@ impl Fields {
             for r in row_band.iter_mut().skip(j).take(h) {
                 *r = band;
             }
+            band_rows.push((j as u32, (j + h).min(n) as u32));
             j += h;
             band += 1;
         }
         let mut band_cols = Vec::with_capacity(band as usize);
+        let mut spans = Vec::with_capacity(band as usize);
         for _ in 0..band {
             let mut cols = vec![0u16; n];
+            let mut sp = Vec::new();
             let mut i = 0usize;
             let mut c = 0u16;
             // first field starts at a random offset so bands don't line up
@@ -80,13 +88,15 @@ impl Fields {
                 for col in cols.iter_mut().skip(i).take(w) {
                     *col = c;
                 }
+                sp.push((i as u32, (i + w).min(n) as u32));
                 i += w;
                 c = c.wrapping_add(1);
                 w = rng.range_i(4, 15) as usize;
             }
             band_cols.push(cols);
+            spans.push(sp);
         }
-        Fields { n, row_band, band_cols, seed }
+        Fields { n, row_band, band_cols, band_rows, spans, seed }
     }
 
     /// Field id of cell (i, j)
@@ -100,15 +110,29 @@ impl Fields {
         let (b, c) = self.id(i, j);
         let h = hash2(b as i32, c as i32, self.seed ^ 0xC40B);
         match (h * 100.0) as u32 {
-            0..=17 => Crop::Wheat,
-            18..=30 => Crop::Barley,
-            31..=33 => Crop::Rapeseed,
-            34..=49 => Crop::Ploughed,
-            50..=62 => Crop::GreenCrop,
-            63..=72 => Crop::YoungCrop,
-            73..=80 => Crop::Fallow,
+            0..=14 => Crop::Wheat,
+            15..=24 => Crop::Barley,
+            25..=27 => Crop::Rapeseed,
+            28..=39 => Crop::Ploughed,
+            40..=57 => Crop::GreenCrop,
+            58..=69 => Crop::YoungCrop,
+            70..=77 => Crop::Fallow,
             _ => Crop::Meadow,
         }
+    }
+
+    /// Centre of field `id` in cell units
+    pub fn center(&self, id: (u32, u32)) -> Vec2 {
+        let (r0, r1) = self.band_rows[id.0 as usize];
+        let (c0, c1) = self.spans[id.0 as usize][id.1 as usize];
+        Vec2::new((c0 + c1) as f32 * 0.5, (r0 + r1) as f32 * 0.5)
+    }
+
+    /// Cell span of field `id`: (first column, first row), (end column, end row)
+    pub fn bounds(&self, id: (u32, u32)) -> ((u32, u32), (u32, u32)) {
+        let (r0, r1) = self.band_rows[id.0 as usize];
+        let (c0, c1) = self.spans[id.0 as usize][id.1 as usize];
+        ((c0, r0), (c1, r1))
     }
 
     /// Per-field shade variation 0..1
@@ -271,6 +295,15 @@ impl Land {
         valley * gentle * patch * dry
     }
 
+    /// Cell (i, j) lies in a farmed field
+    pub fn farmed(&self, t: &Terrain, i: usize, j: usize) -> bool {
+        let id = self.fields.id(i, j);
+        let c = self.fields.center(id);
+        let (x, z) = (t.origin.x + c.x * t.cell, t.origin.y + c.y * t.cell);
+        let pick = hash2(id.0 as i32 * 5 + 11, id.1 as i32 * 3 + 7, self.seed ^ 0xFA53);
+        t.airfield.paved_distance(x, z) > 480.0 && self.farm(t, x, z, t.height(x, z), t.normal(x, z).y) > 0.2 + 0.6 * pick
+    }
+
     /// 0..1 forest density (what fraction of the ground is under trees)
     pub fn forest(&self, t: &Terrain, x: f32, z: f32, h: f32, ny: f32) -> f32 {
         let fe = FIELD_ELEVATION;
@@ -288,12 +321,13 @@ impl Land {
         d
     }
 
-    /// Ground colour of a cell centred at (x, z) with mean height h and normal y `ny`
-    pub fn ground_color(&self, t: &Terrain, i: usize, j: usize, x: f32, z: f32, h: f32, ny: f32) -> [f32; 3] {
+    /// Ground colour of a cell centred at (x, z) with mean height h and normal y `ny`, and
+    /// whether the cell is plain field (drawn flat so field edges stay crisp)
+    pub fn ground_color(&self, t: &Terrain, i: usize, j: usize, x: f32, z: f32, h: f32, ny: f32) -> ([f32; 3], bool) {
         let fe = FIELD_ELEVATION;
-        let grass_a = [0.37, 0.52, 0.23];
-        let grass_b = [0.46, 0.58, 0.28];
-        let grass_dry = [0.58, 0.60, 0.36];
+        let grass_a = [0.33, 0.45, 0.22];
+        let grass_b = [0.41, 0.50, 0.26];
+        let grass_dry = [0.54, 0.54, 0.34];
         let alpine = [0.50, 0.53, 0.33];
         let canopy_a = [0.17, 0.29, 0.14];
         let canopy_b = [0.22, 0.34, 0.16];
@@ -307,26 +341,31 @@ impl Land {
         c = mix3(c, grass_dry, smoothstep(0.6, 0.95, n2) * 0.35);
         c = mix3(c, alpine, smoothstep(750.0, 1250.0, h));
         // farmland patchwork
-        let farm = self.farm(t, x, z, h, ny);
-        if farm > 0.01 {
+        // whole fields are farmed or not, decided at the field's centre, so the farmland's
+        // outline follows field edges instead of smudging into the grass
+        let farmed = self.farmed(t, i, j) && self.farm(t, x, z, h, ny) > 0.02;
+        let mut hard = farmed;
+        if farmed {
             let crop = self.fields.crop(i, j);
-            let fc = crop.color(self.fields.shade(i, j));
-            c = mix3(c, fc, smoothstep(0.15, 0.6, farm));
+            c = crop.color(self.fields.shade(i, j));
         }
         // mown airfield grass with mowing stripes along the runway
         let pd = t.airfield.paved_distance(x, z);
-        if pd < 420.0 {
-            let stripe = if (j / 2) % 2 == 0 { 1.0 } else { 0.94 };
-            let mown = [0.45 * stripe, 0.58 * stripe, 0.29 * stripe];
+        if pd < 420.0 && !farmed {
+            let stripe = if (j / 2) % 2 == 0 { 1.0 } else { 0.95 };
+            let patchy = value2(x / 160.0, z / 160.0, 53) * 0.5 + 0.5;
+            let mown = mix3([0.38 * stripe, 0.49 * stripe, 0.26 * stripe], [0.47, 0.50, 0.30], smoothstep(0.55, 0.9, patchy) * 0.6);
             c = mix3(c, mown, 1.0 - smoothstep(260.0, 420.0, pd));
         }
         // village greens and yards
         let v = self.village(x, z);
         if v > 0.0 {
-            c = mix3(c, [0.45, 0.53, 0.30], v * 0.5);
+            c = mix3(c, [0.42, 0.48, 0.29], v * 0.5);
+            hard &= v < 0.05;
         }
         let f = self.forest(t, x, z, h, ny);
         if f > 0.0 {
+            hard &= f < 0.02;
             let cv = value2(x / 140.0, z / 140.0, 87) * 0.5 + 0.5;
             c = mix3(c, mix3(canopy_a, canopy_b, cv), smoothstep(0.0, 0.7, f) * 0.92);
         }
@@ -343,9 +382,10 @@ impl Land {
         if h < t.water_level + 3.5 {
             c = mix3(c, sand, smoothstep(t.water_level + 3.5, t.water_level + 1.0, h));
         }
-        let speck = value2(x / 33.0, z / 33.0, 77) * 0.035;
+        hard &= steep.max(high) < 0.02 && sn < 0.02;
+        let speck = if hard { 0.0 } else { value2(x / 33.0, z / 33.0, 77) * 0.035 };
         let _ = fe;
-        [c[0] * (1.0 + speck), c[1] * (1.0 + speck), c[2] * (1.0 + speck)]
+        ([c[0] * (1.0 + speck), c[1] * (1.0 + speck), c[2] * (1.0 + speck)], hard)
     }
 }
 
