@@ -22,8 +22,8 @@ pub enum Crop {
     Barley,
     Rapeseed,
     Ploughed,
-    GreenCrop,
-    YoungCrop,
+    Green,
+    Young,
     Fallow,
 }
 
@@ -35,8 +35,8 @@ impl Crop {
             Crop::Barley => [0.60, 0.58, 0.41],
             Crop::Rapeseed => [0.66, 0.62, 0.31],
             Crop::Ploughed => [0.43, 0.37, 0.30],
-            Crop::GreenCrop => [0.30, 0.42, 0.21],
-            Crop::YoungCrop => [0.42, 0.49, 0.29],
+            Crop::Green => [0.30, 0.42, 0.21],
+            Crop::Young => [0.42, 0.49, 0.29],
             Crop::Fallow => [0.51, 0.50, 0.37],
         };
         let f = 0.93 + 0.14 * v;
@@ -114,8 +114,8 @@ impl Fields {
             15..=24 => Crop::Barley,
             25..=27 => Crop::Rapeseed,
             28..=39 => Crop::Ploughed,
-            40..=57 => Crop::GreenCrop,
-            58..=69 => Crop::YoungCrop,
+            40..=57 => Crop::Green,
+            58..=69 => Crop::Young,
             70..=77 => Crop::Fallow,
             _ => Crop::Meadow,
         }
@@ -155,16 +155,19 @@ pub struct Road {
     pub width: f32,
 }
 
+/// Road segments (a, b, width) per 200 m grid cell
+type SegMap = std::collections::HashMap<(i32, i32), Vec<(Vec2, Vec2, f32)>>;
+
 /// Coarse spatial hash of road segments (for clearance queries)
 struct RoadIndex {
     cell: f32,
-    map: std::collections::HashMap<(i32, i32), Vec<(Vec2, Vec2, f32)>>,
+    map: SegMap,
 }
 
 impl RoadIndex {
     fn new(roads: &[Road]) -> RoadIndex {
         let cell = 200.0;
-        let mut map: std::collections::HashMap<(i32, i32), Vec<(Vec2, Vec2, f32)>> = std::collections::HashMap::new();
+        let mut map = SegMap::new();
         for r in roads {
             for w in r.pts.windows(2) {
                 let (a, b) = (w[0], w[1]);
@@ -323,6 +326,7 @@ impl Land {
 
     /// Ground colour of a cell centred at (x, z) with mean height h and normal y `ny`, and
     /// whether the cell is plain field (drawn flat so field edges stay crisp)
+    #[allow(clippy::too_many_arguments)]
     pub fn ground_color(&self, t: &Terrain, i: usize, j: usize, x: f32, z: f32, h: f32, ny: f32) -> ([f32; 3], bool) {
         let fe = FIELD_ELEVATION;
         let grass_a = [0.33, 0.45, 0.22];
@@ -352,7 +356,7 @@ impl Land {
         // mown airfield grass with mowing stripes along the runway
         let pd = t.airfield.paved_distance(x, z);
         if pd < 420.0 && !farmed {
-            let stripe = if (j / 2) % 2 == 0 { 1.0 } else { 0.95 };
+            let stripe = if (j / 2).is_multiple_of(2) { 1.0 } else { 0.95 };
             let patchy = value2(x / 160.0, z / 160.0, 53) * 0.5 + 0.5;
             let mown = mix3([0.38 * stripe, 0.49 * stripe, 0.26 * stripe], [0.47, 0.50, 0.30], smoothstep(0.55, 0.9, patchy) * 0.6);
             c = mix3(c, mown, 1.0 - smoothstep(260.0, 420.0, pd));
@@ -637,7 +641,7 @@ fn plan_houses(t: &Terrain, land: &Land) -> Vec<House> {
             let p = v.center + Vec2::new(a.cos(), a.sin()) * (25.0 + k as f32 * 4.0);
             let size = Vec2::new(11.0, 26.0);
             if fits(&houses, p, size) {
-                houses.push(House { pos: p, yaw: rng.range(0.0, 6.28), kind: 2, size, seed: rng.next_u64() as u32 });
+                houses.push(House { pos: p, yaw: rng.range(0.0, std::f32::consts::TAU), kind: 2, size, seed: rng.next_u64() as u32 });
                 break;
             }
         }

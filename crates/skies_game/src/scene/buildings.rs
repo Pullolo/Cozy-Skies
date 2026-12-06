@@ -62,6 +62,7 @@ fn shell(m: &mut MeshBuilder, f: &Frame, prof: &[Vec2], z0: f32, z1: f32, bays: 
 }
 
 /// Vertical stroke-font glyph painted on a wall facing local -Z at depth z
+#[allow(clippy::too_many_arguments)]
 fn wall_text(m: &mut MeshBuilder, f: &Frame, s: &str, cx: f32, cy: f32, z: f32, h: f32, col: [f32; 3]) {
     let w = h * 0.55;
     let stroke = h * 0.13;
@@ -232,6 +233,7 @@ pub fn tower(m: &mut MeshBuilder, glass: &mut MeshBuilder, f: &Frame, h: f32) ->
 }
 
 /// Flat-roofed office / ops building (`garage`: fire station with roll-up doors at the front)
+#[allow(clippy::too_many_arguments)]
 pub fn office(m: &mut MeshBuilder, glass: &mut MeshBuilder, f: &Frame, sx: f32, sz: f32, h: f32, wall: [f32; 3], garage: bool) {
     f.bx(m, Vec3::new(-sx, -0.6, -sz), Vec3::new(sx, h, sz), wall);
     // roof slab, parapet

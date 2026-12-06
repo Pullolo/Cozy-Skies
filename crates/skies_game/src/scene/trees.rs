@@ -107,10 +107,10 @@ impl TreeLayer {
         let mut todo: Vec<(f32, usize, bool)> = Vec::new();
         for (k, tile) in self.tiles.iter_mut().enumerate() {
             let d = Self::tile_dist(tile, eye);
-            if d > r.near + 700.0 {
-                if let Some(m) = tile.near.take() {
-                    gpu.free(m);
-                }
+            if d > r.near + 700.0
+                && let Some(m) = tile.near.take()
+            {
+                gpu.free(m);
             }
             if d > r.far + 800.0 {
                 if let Some(m) = tile.far.take() {
@@ -362,7 +362,7 @@ fn trunk(m: &mut MeshBuilder, base: Vec3, top: f32, r: f32, rot: f32) {
 
 /// Lumpy low-poly crown: bottom point, two staggered 5-rings, top point (20 triangles)
 fn crown(m: &mut MeshBuilder, c: Vec3, r: f32, hv: f32, color: [f32; 3], sd: u32) {
-    let rot = rnd(sd, 30) * 6.28;
+    let rot = rnd(sd, 30) * std::f32::consts::TAU;
     let bot = c - Vec3::Y * hv;
     let top = c + Vec3::Y * hv * (0.9 + 0.2 * rnd(sd, 31));
     let ra: Vec<Vec3> = ring(5, rot).enumerate().map(|(k, d)| c + d * r * (0.85 + 0.25 * rnd(sd, 32 + k as u32)) - Vec3::Y * hv * 0.38).collect();
@@ -385,11 +385,11 @@ fn crown(m: &mut MeshBuilder, c: Vec3, r: f32, hv: f32, color: [f32; 3], sd: u32
 fn near_mesh(trees: &[Tree]) -> MeshBuilder {
     let mut m = MeshBuilder::new();
     for (k, tr) in trees.iter().enumerate() {
-        if k % 400 == 0 {
+        if k.is_multiple_of(400) {
             // spatially coherent chunks (trees are planted row by row) for culling
             m.begin_chunk();
         }
-        let rot = rnd(tr.seed, 7) * 6.28;
+        let rot = rnd(tr.seed, 7) * std::f32::consts::TAU;
         let p = tr.pos;
         if tr.conifer {
             trunk(&mut m, p, p.y + tr.h * 0.3, 0.06 * tr.h * 0.5 + 0.12, rot);
@@ -406,13 +406,11 @@ fn near_mesh(trees: &[Tree]) -> MeshBuilder {
 
 fn far_mesh(trees: &[Tree]) -> MeshBuilder {
     let mut m = MeshBuilder::new();
-    let mut k = 0usize;
-    for tr in trees.iter().filter(|t| t.far) {
-        if k % 1500 == 0 {
+    for (k, tr) in trees.iter().filter(|t| t.far).enumerate() {
+        if k.is_multiple_of(1500) {
             m.begin_chunk();
         }
-        k += 1;
-        let rot = rnd(tr.seed, 7) * 6.28;
+        let rot = rnd(tr.seed, 7) * std::f32::consts::TAU;
         let base = Vec3::new(tr.pos.x, tr.low - 1.0, tr.pos.z);
         let r = tr.r * 1.3;
         let pts: Vec<Vec3> = ring(4, rot).map(|d| d * r).collect();
@@ -537,7 +535,7 @@ fn shell_cell(m: &mut MeshBuilder, t: &Terrain, dens: &[f32], g: usize, s: f32, 
         let (ba, bb) = (Vec3::new(ta.x, ta.y - CANOPY - 3.0, ta.z), Vec3::new(tb.x, tb.y - CANOPY - 3.0, tb.z));
         let d = tb - ta;
         let n = Vec3::new(d.z, 0.0, -d.x).normalize_or_zero();
-        let (ct, cb) = (color(a.0, 0.75), color(a.0, 0.5));
+        let (ct, cb) = (color(a.0, 0.9), color(a.0, 0.72));
         m.tri_smooth([(ta, n, ct), (ba, n, cb), (bb, n, cb)]);
         m.tri_smooth([(ta, n, ct), (bb, n, cb), (tb, n, ct)]);
     }

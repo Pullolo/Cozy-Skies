@@ -127,6 +127,7 @@ fn gable_roof(m: &mut MeshBuilder, f: &Frame, hx: f32, hz: f32, e: f32, rise: f3
 }
 
 /// Dark window / door boxes along a wall
+#[allow(clippy::too_many_arguments)]
 fn openings(m: &mut MeshBuilder, f: &Frame, along_x: bool, at: f32, from: f32, to: f32, n: usize, y0: f32, y1: f32, w: f32) {
     let col = rgb([0.16, 0.18, 0.21]);
     for k in 0..n {
