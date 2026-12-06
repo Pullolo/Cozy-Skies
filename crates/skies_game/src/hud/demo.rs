@@ -6,7 +6,8 @@
 //! `vertical` (88 deg nose up), `dive` (70 deg down, 30 left bank); `instr` (aim
 //! 8 deg right / up), `instrback` (aim behind: edge arrow), `manual` (MAN, LIM OFF);
 //! `help`, `paused`, `nocapture` (instructor without a captured mouse); `transit` (gear moving), `config` (flaps 2, speed brake), `ab` (afterburner),
-//! `mach` (M 0.93).
+//! `mach` (M 0.93); `target` (traffic 2.4 km ahead, slightly right, closing), `targetnear`
+//! (350 m ahead), `targetside` (90 deg right: edge arrow), `targetbehind` (behind, left).
 use super::HudState;
 use macroquad::prelude::*;
 use skies_core::aircraft::{Aircraft, CrashInfo, CrashKind};
@@ -22,6 +23,7 @@ pub(super) struct Demo {
     pub show_help: bool,
     pub paused: bool,
     pub mouse_captured: bool,
+    pub target: Option<super::TargetInfo>,
 }
 
 fn names() -> &'static [String] {
@@ -68,12 +70,23 @@ fn crash(d: &mut Demo, kind: CrashKind, speed: f32, sink: f32) {
     d.ac.vel = Vec3::ZERO;
 }
 
+/// A traffic aircraft at `range` (m), `bearing` / `elev` (deg) from the nose's heading, flying
+/// level along the player's heading at `speed` (m/s)
+fn target_at(a: &Aircraft, range: f32, bearing: f32, elev: f32, speed: f32) -> super::TargetInfo {
+    let fwd = a.forward();
+    let hdg = fwd.x.atan2(-fwd.z) + bearing.to_radians();
+    let e = elev.to_radians();
+    let dir = vec3(hdg.sin() * e.cos(), e.sin(), -hdg.cos() * e.cos());
+    let flat = vec3(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
+    super::TargetInfo { pos: a.pos + dir * range, vel: flat * speed }
+}
+
 pub(super) fn apply(s: &HudState) -> Option<Demo> {
     let names = names();
     if names.is_empty() {
         return None;
     }
-    let mut d = Demo { ac: s.aircraft.clone(), view_proj: s.view_proj, eye: s.eye, instructor: s.instructor, limiter: s.limiter, aim_dir: s.aim_dir, show_help: s.show_help, paused: s.paused, mouse_captured: s.mouse_captured };
+    let mut d = Demo { ac: s.aircraft.clone(), view_proj: s.view_proj, eye: s.eye, instructor: s.instructor, limiter: s.limiter, aim_dir: s.aim_dir, show_help: s.show_help, paused: s.paused, mouse_captured: s.mouse_captured, target: s.target };
     for n in names {
         let a = &mut d.ac;
         match n.as_str() {
@@ -130,6 +143,10 @@ pub(super) fn apply(s: &HudState) -> Option<Demo> {
                 d.instructor = false;
                 d.limiter = false;
             }
+            "target" => d.target = Some(target_at(a, 2400.0, 9.0, 1.5, 120.0)),
+            "targetnear" => d.target = Some(target_at(a, 350.0, -4.0, 1.0, 140.0)),
+            "targetside" => d.target = Some(target_at(a, 4200.0, 90.0, 2.0, 180.0)),
+            "targetbehind" => d.target = Some(target_at(a, 6800.0, -150.0, -3.0, 190.0)),
             "help" => d.show_help = true,
             "paused" => d.paused = true,
             "nocapture" => {

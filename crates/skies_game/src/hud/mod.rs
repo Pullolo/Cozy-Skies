@@ -1,7 +1,7 @@
 //! Fighter HUD and screen overlays.
 //!
 //! The green symbology (tapes, conformal pitch ladder, flight path marker, readouts,
-//! warnings) is drawn with glowing vector strokes (`paint`, `font`) on top of the 3D frame;
+//! warnings, the traffic target's brackets) is drawn with glowing vector strokes (`paint`, `font`) on top of the 3D frame;
 //! the pilot's vision effects (grey-out / black-out tunnel, red-out), the crash screen and the
 //! controls help are full-screen overlays drawn after it (`overlay`).
 //!
@@ -23,6 +23,7 @@ mod overlay;
 mod paint;
 mod readouts;
 mod tapes;
+mod target;
 
 use macroquad::prelude::*;
 use paint::{Ink, Painter};
@@ -54,6 +55,17 @@ pub struct HudState<'a> {
     /// Mouse captured for instructor aiming; when false (and instructor is on) a hint asks
     /// for a click (not while paused or crashed)
     pub mouse_captured: bool,
+    /// Aircraft to chase, if any (brackets with range and closing speed, or an edge arrow)
+    pub target: Option<TargetInfo>,
+}
+
+/// Another aircraft the HUD designates
+#[derive(Clone, Copy, Debug)]
+pub struct TargetInfo {
+    /// World position (render-interpolated)
+    pub pos: Vec3,
+    /// World velocity (m/s)
+    pub vel: Vec3,
 }
 
 /// HUD phosphor green (slightly warm)
@@ -183,6 +195,7 @@ pub fn draw(s: &HudState) {
                 show_help: d.show_help,
                 paused: d.paused,
                 mouse_captured: d.mouse_captured,
+                target: d.target,
                 ..*s
             };
             &st
@@ -206,6 +219,9 @@ pub fn draw(s: &HudState) {
     }
     readouts::draw(&h, &mut p);
     ladder::markers(&h, &mut p);
+    if let (Some(t), None) = (&s.target, &a.crashed) {
+        target::draw(&h, &mut p, t);
+    }
     p.flush();
     if a.crashed.is_none() {
         readouts::warnings(&h, &mut p);

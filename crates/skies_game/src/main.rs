@@ -395,6 +395,10 @@ async fn main() {
             show_help,
             paused,
             mouse_captured: input.grabbed || scripted,
+            target: world.traffic.first().map(|t| {
+                let (p, _) = t.render_pose(alpha);
+                hud::TargetInfo { pos: p, vel: t.aircraft.vel }
+            }),
         });
         // closing speed between the aircraft and the listener (Doppler): + = approaching
         let cam_vel = match prev_eye {
