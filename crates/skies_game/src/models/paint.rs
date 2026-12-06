@@ -34,13 +34,13 @@ pub fn tone(p: Vec3) -> f32 {
     let xi = (p.x.abs() / 0.55).floor() as i32;
     let yi = ((p.y + 2.0) / 0.5).floor() as i32;
     let h = hash(zi, xi, yi);
-    // most panels nearly identical, a few clearly patched
-    if h > 0.9 {
-        1.06
-    } else if h < 0.08 {
-        0.94
+    // most panels nearly identical, a few faintly patched
+    if h > 0.93 {
+        1.035
+    } else if h < 0.06 {
+        0.965
     } else {
-        0.985 + 0.03 * (h - 0.5)
+        0.995 + 0.012 * (h - 0.5)
     }
 }
 
