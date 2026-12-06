@@ -5,12 +5,17 @@
 //! Frame use (main.rs): `update` once per frame (builds fine terrain / tree tiles around the
 //! camera, animates), `draw_shadow_casters` in the shadow pass, `draw_opaque` first in the
 //! scene pass, then the aircraft, then `draw_alpha` (clouds) before `gpu.end_scene()`.
+mod airfield;
+mod buildings;
 mod land;
+mod lights;
+mod paint;
 mod terrain;
 
 use crate::render::gpu::{DrawParams, Environment, Gpu, GpuMesh, View};
-use crate::render::mesh::{mix, rgb, MeshBuilder};
+use crate::render::mesh::{mix, MeshBuilder};
 use crate::render::post::Grade;
+use airfield::AirfieldLayer;
 use land::Land;
 use macroquad::math::{Mat4, Vec3};
 use skies_core::terrain::Terrain;
@@ -66,7 +71,7 @@ pub struct Scene {
     land: Land,
     terrain: TerrainLayer,
     sky: GpuMesh,
-    runway: GpuMesh,
+    field: AirfieldLayer,
     time: f32,
     eye: Vec3,
     stats: Cell<Stats>,
@@ -101,18 +106,6 @@ fn sky_dome() -> MeshBuilder {
     m
 }
 
-fn runway_mesh(t: &Terrain) -> MeshBuilder {
-    let mut m = MeshBuilder::new();
-    let af = &t.airfield;
-    let rw = &af.runway;
-    let (d, r) = (rw.dir(), rw.right());
-    let c = rw.center;
-    let w = r * rw.width * 0.5;
-    let (a, b) = (c + d * rw.length * 0.5, c - d * rw.length * 0.5);
-    m.quad(b - w, b + w, a + w, a - w, rgb([0.30, 0.31, 0.33]));
-    m
-}
-
 impl Scene {
     pub fn build(t: &Terrain, gpu: &mut Gpu) -> Scene {
         let t0 = std::time::Instant::now();
@@ -131,7 +124,7 @@ impl Scene {
             sky_horizon: [0.76, 0.85, 0.95],
             water_shallow: [0.36, 0.66, 0.66],
             grade: Grade { lift: [0.96, 0.97, 1.04], gain: [1.04, 1.01, 0.95], saturation: 1.06, warmth: 0.45, ..Grade::default() },
-            runway: gpu.upload(&runway_mesh(t)),
+            field: AirfieldLayer::build(t, gpu),
             land,
             terrain,
             sky: gpu.upload(&sky_dome()),
@@ -160,7 +153,10 @@ impl Scene {
         Environment { time: self.time, ..self.env }
     }
 
-    pub fn draw_shadow_casters(&self, _gpu: &mut Gpu, _light: &View) {}
+    pub fn draw_shadow_casters(&self, gpu: &mut Gpu, light: &View) {
+        let env = self.frame_env();
+        self.field.draw_shadow_casters(gpu, light, &env, self.time);
+    }
 
     pub fn draw_opaque(&self, gpu: &mut Gpu, view: &View) {
         let env = self.frame_env();
@@ -170,10 +166,9 @@ impl Scene {
         if let Some(w) = &self.terrain.water {
             gpu.draw_water(w, view, &env, mix(self.sky_horizon, self.sky_top, 0.4), self.water_shallow);
         }
-        let ground = DrawParams { cast_shadow: false, ..Default::default() };
-        gpu.set_polygon_offset(Some((-1.0, -4.0)));
-        st.draw_mesh(gpu, &self.runway, view, &env, &ground);
-        gpu.set_polygon_offset(None);
+        self.field.draw_ground(gpu, view, &env, &mut st);
+        self.field.draw_objects(gpu, view, &env, self.time, &mut st);
+        self.field.draw_lights(gpu, view, &env, self.time, &mut st);
         let _ = &self.land;
         self.stats.set(st);
     }
