@@ -77,7 +77,9 @@ pub(super) fn vision(h: &Hud, p: &mut Painter) {
     }
     let r = pilot.red.clamp(0.0, 1.0);
     if r > 0.005 {
-        p.fill_rect(full, Color::new(0.62, 0.03, 0.04, 0.42 * smoothstep(0.0, 0.9, r)));
+        // darken first so greens don't turn olive, then tint red
+        p.fill_rect(full, Color::new(0.05, 0.0, 0.0, 0.3 * smoothstep(0.0, 0.9, r)));
+        p.fill_rect(full, Color::new(0.6, 0.0, 0.03, 0.5 * smoothstep(0.0, 0.9, r)));
         let inner = rmax * (0.85 - 0.75 * r);
         radial(p, c, sw, sh, &ramp(Color::new(0.3, 0.0, 0.01, 1.0), inner, inner + rmax * 0.7, 0.15 * r, 0.9 * r.sqrt(), 6));
     }
@@ -121,7 +123,7 @@ pub(super) fn crash(h: &Hud, p: &mut Painter, info: &CrashInfo) {
 const HELP: &[(&str, &str)] = &[
     ("MOUSE", "AIM (INSTRUCTOR)"),
     ("W / S", "THROTTLE"),
-    ("SHIFT", "AFTERBURNER (AT FULL THROTTLE)"),
+    ("SHIFT", "AFTERBURNER (FULL THROTTLE)"),
     ("A / D", "RUDDER"),
     ("ARROWS / PAD", "STICK (MANUAL)"),
     ("G", "GEAR"),
@@ -148,17 +150,17 @@ pub(super) fn help(h: &Hud, p: &mut Painter) {
     let k = sw.min(sh) / 720.0;
     let row = 22.0 * k;
     let size = 11.5 * k;
-    let (w, top_pad) = (500.0 * k, 58.0 * k);
+    let (w, top_pad) = (560.0 * k, 58.0 * k);
     let ht = top_pad + row * HELP.len() as f32 + 30.0 * k;
     let r = Rect::new(sw * 0.5 - w * 0.5, sh * 0.5 - ht * 0.5, w, ht);
-    p.fill_round_rect(r, 10.0 * k, Color::new(0.03, 0.05, 0.07, 0.72), 12.0 * k);
+    p.fill_round_rect(r, 10.0 * k, Color::new(0.02, 0.04, 0.05, 0.86), 12.0 * k);
     let (white, key) = panel_inks(k);
     let edge = [vec2(r.x, r.y), vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)];
     p.flush();
     p.polyline(&edge, true, key.fade(0.35).width(1.0 * k));
     p.text("CONTROLS", vec2(r.x + 28.0 * k, r.y + 28.0 * k), 15.0 * k, Align::Left, 0.0, key.width(1.6 * k));
     p.line(vec2(r.x + 28.0 * k, r.y + 44.0 * k), vec2(r.x + r.w - 28.0 * k, r.y + 44.0 * k), key.fade(0.3).width(1.0 * k));
-    let col = r.x + 190.0 * k;
+    let col = r.x + 196.0 * k;
     for (i, (keyname, action)) in HELP.iter().enumerate() {
         let y = r.y + top_pad + row * (i as f32 + 0.5);
         p.text(keyname, vec2(col - 16.0 * k, y), size, Align::Right, 0.0, key);

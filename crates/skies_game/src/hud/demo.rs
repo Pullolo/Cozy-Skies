@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 pub(super) struct Demo {
     pub ac: Aircraft,
     pub view_proj: Mat4,
+    eye: Vec3,
     pub instructor: bool,
     pub limiter: bool,
     pub aim_dir: Option<Vec3>,
@@ -45,8 +46,9 @@ fn set_attitude(d: &mut Demo, rot: Quat) {
     let delta = rot * old.inverse();
     d.ac.vel = delta * d.ac.vel;
     d.ac.rot = rot;
-    // a world direction e is seen as the camera saw old * rot^-1 * e before
-    d.view_proj *= Mat4::from_quat(old * rot.inverse());
+    // a world direction e is seen as the camera saw old * rot^-1 * e before (rotating about
+    // the eye, as the HUD projects points at eye + dir * 1000)
+    d.view_proj = d.view_proj * Mat4::from_translation(d.eye) * Mat4::from_quat(old * rot.inverse()) * Mat4::from_translation(-d.eye);
     attitude_telemetry(&mut d.ac);
 }
 
@@ -62,7 +64,7 @@ pub(super) fn apply(s: &HudState) -> Option<Demo> {
     if names.is_empty() {
         return None;
     }
-    let mut d = Demo { ac: s.aircraft.clone(), view_proj: s.view_proj, instructor: s.instructor, limiter: s.limiter, aim_dir: s.aim_dir, show_help: s.show_help };
+    let mut d = Demo { ac: s.aircraft.clone(), view_proj: s.view_proj, eye: s.eye, instructor: s.instructor, limiter: s.limiter, aim_dir: s.aim_dir, show_help: s.show_help };
     for n in names {
         let a = &mut d.ac;
         match n.as_str() {

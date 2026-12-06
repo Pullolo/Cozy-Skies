@@ -29,8 +29,7 @@ const BOX_H: f32 = 24.0;
 const MAJOR_LEN: f32 = 11.0;
 const MINOR_LEN: f32 = 6.0;
 const LABEL_DX: f32 = 16.0;
-/// Readout box: inner edge and pointer tip distance from the spine
-const BOX_IN: f32 = 13.0;
+/// Readout box pointer tip distance from the spine
 const BOX_TIP: f32 = 4.0;
 
 fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
@@ -91,7 +90,7 @@ pub(super) fn speed(h: &Hud, p: &mut Painter) {
             min_value: Some(0.0),
             label: &|m| format!("{m:.0}"),
             readout: format!("{:.0}", kmh.max(0.0)),
-            box_w: 62.0,
+            box_w: SPEED_BOX_W,
         },
     );
 }
@@ -111,7 +110,7 @@ pub(super) fn altitude(h: &Hud, p: &mut Painter) {
             min_value: None,
             label: &|m| format!("{m:.0}"),
             readout: format!("{:.0}", alt),
-            box_w: 76.0,
+            box_w: ALT_BOX_W,
         },
     );
 }

@@ -7,8 +7,8 @@ use super::{AMBER, Hud, RED};
 use macroquad::prelude::*;
 
 /// Outer edges of the speed / altitude readout boxes (design units): the text columns
-const COL_L: f32 = -(SPINE_X + 13.0 + 62.0) + 1.0;
-const COL_R: f32 = SPINE_X + 13.0 + 76.0 - 1.0;
+const COL_L: f32 = -(SPINE_X + BOX_IN + SPEED_BOX_W) + 1.0;
+const COL_R: f32 = SPINE_X + BOX_IN + ALT_BOX_W - 1.0;
 
 fn row_below(i: f32) -> f32 {
     ROW0 + i * ROW_DY
@@ -115,19 +115,23 @@ pub(super) fn warnings(h: &Hud, p: &mut Painter) {
         }
     }
     let k = h.k;
+    let size = 32.0;
+    let box_h = size + 20.0;
     for (i, (label, color, hz)) in list.iter().enumerate() {
         let on = h.blink(*hz, 0.62);
-        let f = if on { 1.0 } else { 0.22 };
-        let size = 30.0 * k;
-        let y = -122.0 + i as f32 * 50.0;
+        let f = if on { 1.0 } else { 0.25 };
+        let y = -128.0 + i as f32 * (box_h + 8.0);
         let c = h.at(0.0, y);
-        let w = super::font::text_width(label, size);
-        let r = Rect::new(c.x - w * 0.5 - 16.0 * k, c.y - size * 0.5 - 9.0 * k, w + 32.0 * k, size + 18.0 * k);
-        p.fill_round_rect(r, 5.0 * k, Color::new(0.12 * color.r, 0.02, 0.01, 0.5 * (0.5 + 0.5 * f)), 6.0 * k);
-        let bright = Color::new(color.r * 0.75 + 0.25, color.g * 0.75 + 0.25, color.b * 0.75 + 0.25, f);
-        let ink = Ink { core: bright, glow: with_alpha(*color, 0.4 * f), width: 2.4 * k, glow_w: 6.0 * k, halo: 0.45 * f, halo_w: 4.0 * k };
-        p.text(label, c, size, Align::Center, 0.0, ink.width(3.0 * k));
-        let pts = [vec2(r.x, r.y), vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)];
-        p.polyline(&pts, true, ink.width(1.6 * k).fade(0.9));
+        let w = super::font::text_width(label, size * k);
+        let r = Rect::new(c.x - w * 0.5 - 18.0 * k, c.y - box_h * 0.5 * k, w + 36.0 * k, box_h * k);
+        // dark backdrop (stays while the text blinks), double frame
+        p.fill_round_rect(r, 4.0 * k, Color::new(0.16 * color.r, 0.03 * color.g, 0.0, 0.7), 5.0 * k);
+        let core = Color::new(color.r, color.g * 0.85 + 0.12, color.b * 0.8 + 0.1, f);
+        let ink = Ink { core, glow: with_alpha(*color, 0.45 * f), width: 3.2 * k, glow_w: 7.0 * k, halo: 0.5 * f, halo_w: 3.6 * k };
+        p.text(label, c + vec2(0.0, 0.5 * k), size * k, Align::Center, 0.0, ink.width(3.4 * k));
+        let frame = |p: &mut Painter, r: Rect, ink: Ink| p.polyline(&[vec2(r.x, r.y), vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)], true, ink);
+        frame(p, r, ink.width(2.0 * k));
+        let g = 4.0 * k;
+        frame(p, Rect::new(r.x + g, r.y + g, r.w - 2.0 * g, r.h - 2.0 * g), ink.width(1.0 * k).fade(0.6));
     }
 }

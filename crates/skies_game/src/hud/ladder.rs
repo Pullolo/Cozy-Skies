@@ -164,8 +164,8 @@ fn aim_marker(h: &Hud, p: &mut Painter, dir: Vec3) {
     let on_screen = Rect::new(m, m, sw - 2.0 * m, sh - 2.0 * m);
     match h.project(dir) {
         Some(q) if on_screen.contains(q) => {
-            p.circle(q, 10.0 * k, ink);
-            p.circle(q, 1.4 * k, ink.width(ink.width * 1.3));
+            p.circle(q, 12.0 * k, ink);
+            p.circle(q, 1.5 * k, ink.width(ink.width * 1.4));
         }
         _ => {
             // off-screen or behind: an arrow on the HUD field edge pointing at it
@@ -178,7 +178,7 @@ fn aim_marker(h: &Hud, p: &mut Painter, dir: Vec3) {
             let t = (half.x / d.x.abs().max(1e-6)).min(half.y / d.y.abs().max(1e-6));
             let tip = centre + d * t;
             let n = vec2(-d.y, d.x);
-            let (len, wid) = (16.0 * k, 8.0 * k);
+            let (len, wid) = (20.0 * k, 10.0 * k);
             let base = tip - d * len;
             p.polyline(&[base + n * wid, tip, base - n * wid, base + d * (len * 0.35)], true, ink);
         }

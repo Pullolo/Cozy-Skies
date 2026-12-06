@@ -63,6 +63,11 @@ mod layout {
     pub const SPINE_X: f32 = 232.0;
     /// Half height of the vertical tapes
     pub const TAPE_HALF_H: f32 = 128.0;
+    /// Readout boxes: inner edge distance from the spine, widths (speed: 4 digits,
+    /// altitude: 5 digits)
+    pub const BOX_IN: f32 = 13.0;
+    pub const SPEED_BOX_W: f32 = 68.0;
+    pub const ALT_BOX_W: f32 = 82.0;
     /// Heading tape: label row, tick base, caret, readout box centre (top placement; the
     /// bottom placement mirrors them)
     pub const HDG_LABEL_Y: f32 = -272.0;
@@ -169,7 +174,7 @@ pub fn draw(s: &HudState) {
     let mut p = Painter::new();
     let mut h = Hud::new(s);
     if a.crashed.is_some() {
-        h.ink = h.ink.fade(0.55);
+        h.ink = h.ink.fade(0.4);
     }
 
     // ------------------------------------------------------------- green symbology
