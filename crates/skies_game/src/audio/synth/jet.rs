@@ -215,12 +215,12 @@ impl JetVoice {
         let leak_c = SvfCoef::new(3200.0, 0.5, sr);
 
         // levels (exterior ones go through the listener mix)
-        let g_wmix_t = mix.gain(1.0, 0.35);
+        let g_wmix_t = mix.gain(1.0, 0.5);
         let g_fan_t = run * (0.042 + 0.022 * pw) * (1.0 + 0.4 * self.accel) * front;
         let g_comp_t = run * 0.017 * (1.0 + 0.6 * self.accel) * front;
         let g_buzz_t = run * 0.035 * smoothstep(0.55, 0.95, n1) * front;
-        let g_roar_t = run * (0.025 + 0.29 * thrust.powf(0.75)) * rear * mix.gain(1.0, 0.7);
-        let g_ab_t = run * 0.5 * ab.powf(0.8) * rear * mix.gain(1.0, 0.7);
+        let g_roar_t = run * (0.025 + 0.29 * thrust.powf(0.75)) * rear * mix.gain(1.0, 1.15);
+        let g_ab_t = run * 0.5 * ab.powf(0.8) * rear * mix.gain(1.0, 1.0);
         let g_crk_t = run * 0.9 * (ab + 0.35 * hot).min(1.0) * (1.0 - 0.4 * asp.max(0.0)) * mix.gain(1.0, 0.3);
         // a little whine leaks into the cockpit through the intake ducts (dry bus)
         let g_leak_t = mix.ck * 0.12;

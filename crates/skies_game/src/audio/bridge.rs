@@ -74,11 +74,11 @@ impl Bridge {
 
         // gear actuators run while the gear position changes
         let gear = a.surfaces.gear;
-        if let Some(prev) = self.gear_prev {
-            if (gear - prev).abs() > 1e-6 {
-                self.motor_hold = 0.15;
-                self.gear_down = gear > prev;
-            }
+        if let Some(prev) = self.gear_prev
+            && (gear - prev).abs() > 1e-6
+        {
+            self.motor_hold = 0.15;
+            self.gear_down = gear > prev;
         }
         self.gear_prev = Some(gear);
         self.motor_hold = (self.motor_hold - dt).max(0.0);

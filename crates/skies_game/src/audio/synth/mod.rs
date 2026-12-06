@@ -235,7 +235,7 @@ pub const SPEED_OF_SOUND: f32 = 340.0;
 /// Below this camera distance (m) the outside sound is at full level
 const REF_DIST: f32 = 25.0;
 /// Cockpit wall lowpass (Hz)
-const COCKPIT_FC: f32 = 900.0;
+const COCKPIT_FC: f32 = 1100.0;
 
 pub struct Synth {
     pub sr: f32,

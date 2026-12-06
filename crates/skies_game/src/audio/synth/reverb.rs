@@ -66,18 +66,18 @@ impl Reverb {
     /// In-place: the buffers hold the send on entry and the wet signal on exit
     pub fn process(&mut self, n: usize, l: &mut [f32; BLOCK], r: &mut [f32; BLOCK]) {
         for i in 0..n {
-            // tiny offset keeps the decaying tails out of subnormal range (removed by the master DC blocker)
+            // tiny offset keeps the decaying tails out of subnormal range (removed by the master high-pass)
             let x = (l[i] + r[i]) * 0.5 * 0.35 + 1e-18;
             let mut outs = [0.0f32; 2];
-            for ch in 0..2 {
+            for ((out, combs), aps) in outs.iter_mut().zip(self.combs.iter_mut()).zip(self.aps.iter_mut()) {
                 let mut acc = 0.0;
-                for c in self.combs[ch].iter_mut() {
+                for c in combs.iter_mut() {
                     acc += c.process(x, self.fb, self.damp);
                 }
-                for a in self.aps[ch].iter_mut() {
+                for a in aps.iter_mut() {
                     acc = a.process(acc);
                 }
-                outs[ch] = acc;
+                *out = acc;
             }
             l[i] = outs[0];
             r[i] = outs[1];
