@@ -182,7 +182,7 @@ async fn main() {
     fc.reset(&world.aircraft);
     let mut aim = Aim::new(flight_path(&world.aircraft));
     let mut gpu = Gpu::new();
-    let scene = Scene::build(&terrain, &mut gpu);
+    let mut scene = Scene::build(&terrain, &mut gpu);
     let jet = JetModel::new(&mut gpu, &params);
     let mut fx = fx::Fx::new();
     let mut cam = FlightCam::new();
@@ -294,6 +294,7 @@ async fn main() {
         let dpi = screen_dpi_scale();
         let (sw, sh) = (screen_width(), screen_height());
         let view = cam.view(sw / sh);
+        scene.update(&mut gpu, &terrain, dt, view.eye);
         let mut env = scene.env;
         env.time = sim_time;
         let model = Mat4::from_rotation_translation(rot, pos);
@@ -323,6 +324,8 @@ async fn main() {
         for (m, p) in &others {
             jet.draw(&mut gpu, &view, &env, *m, p, false);
         }
+        // transparent: the clouds (far), then smoke, fire and vapour (near)
+        scene.draw_alpha(&mut gpu, &view);
         let cam_rot = camera::look_rot(cam.target - cam.eye, cam.up);
         fx.draw(&mut gpu, &view, &env, cam_rot);
         gpu.end_scene();
