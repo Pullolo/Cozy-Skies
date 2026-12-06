@@ -109,7 +109,7 @@ constants live in one place: `crates/skies_core/src/params.rs`.
 | `SKIES_TRAFFIC=0` | No target aircraft |
 | `SKIES_CAM=chase\|cockpit\|orbit:yaw,pitch,dist\|fixed:ex,ey,ez,tx,ty,tz` | Camera |
 | `SKIES_FOV=40` | Field of view override (degrees) |
-| `SKIES_AUTO=takeoff\|turn\|dive\|chase` | Scripted pilot through the normal inputs |
+| `SKIES_AUTO=takeoff\|turn\|dive\|chase\|land` | Scripted pilot through the normal inputs |
 | `SKIES_SHOTS=3,9,13` `SKIES_SHOT_DIR=dir` | Screenshots at these simulation times |
 | `SKIES_FIXED_DT=0.05` `SKIES_EXIT_AFTER=20` | Fixed frame step and exit time (deterministic headless runs) |
 | `SKIES_HUD_DEMO=stall,grey,...` | Force HUD states for screenshots |

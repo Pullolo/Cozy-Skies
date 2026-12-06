@@ -89,10 +89,55 @@ impl Hooks {
     }
 }
 
+/// State of the scripted pilot between frames
+#[derive(Default)]
+struct AutoState {
+    at: skies_core::traffic::AutoThrottle,
+    touched: bool,
+    nose_down: bool,
+}
+
+/// Scripted approach and landing on runway 09 (start with SKIES_SPAWN=approach): aim at a
+/// point 320 m past the threshold, flare below 12 m by aiming the flight path shallower,
+/// then keep the aim level along the runway and brake once the nose wheel is down
+fn auto_land(w: &World, c: &mut skies_core::aircraft::ControlInputs, ap: &mut AutoState, dt: f32) -> Vec3 {
+    let a = &w.aircraft;
+    let rw = &w.terrain.airfield.runway;
+    let h = rw.heading_deg.to_radians();
+    let along = Vec3::new(h.sin(), 0.0, -h.cos());
+    c.gear_down = true;
+    c.flaps = 2;
+    if a.wheels.iter().any(|w| w.contact) {
+        ap.touched = true;
+    }
+    if !ap.touched {
+        let ra = a.tele.radar_alt;
+        let aim = rw.threshold(0) + rw.dir() * 320.0;
+        let mut d = (aim - a.pos).normalize();
+        if ra < 12.0 {
+            let v = a.vel.length().max(30.0);
+            let fpa = ((-0.7 - 0.16 * ra) / v).asin();
+            d = along * fpa.cos() + Vec3::Y * fpa.sin();
+            c.throttle = if ra < 2.0 { 0.0 } else { ap.at.update(a, (285.0 - 25.0 * (1.0 - ra / 12.0)) / 3.6, dt) };
+        } else {
+            c.throttle = ap.at.update(a, 285.0 / 3.6, dt);
+        }
+        let (_, side) = rw.local(a.pos);
+        return (d - rw.right() * (side * 0.004).clamp(-0.05, 0.05)).normalize();
+    }
+    c.throttle = 0.0;
+    if a.wheels[0].contact {
+        ap.nose_down = true;
+    }
+    c.wheel_brake = if ap.nose_down { 1.0 } else { 0.0 };
+    c.airbrake = true;
+    let (_, side) = rw.local(a.pos);
+    (along - rw.right() * (side * 0.02).clamp(-0.2, 0.2)).normalize()
+}
+
 /// The scripted test pilot: flies through the same inputs as the player (levers and the
 /// instructor's aim). Returns the aim direction to use.
-fn auto_pilot(kind: &str, w: &World, inp: &mut Input, t: f32) -> Vec3 {
-    let _ = t;
+fn auto_pilot(kind: &str, w: &World, inp: &mut Input, ap: &mut AutoState, dt: f32) -> Vec3 {
     let a = &w.aircraft;
     let tl = &a.tele;
     let c = &mut inp.pilot;
@@ -103,6 +148,9 @@ fn auto_pilot(kind: &str, w: &World, inp: &mut Input, t: f32) -> Vec3 {
     };
     c.wheel_brake = 0.0;
     c.airbrake = false;
+    if kind == "land" {
+        return auto_land(w, c, ap, dt);
+    }
     let agl = tl.radar_alt;
     let airborne = !tl.on_ground;
     if !airborne && tl.ias * 3.6 < 250.0 && agl < 3.0 && kind != "dive" {
@@ -142,7 +190,7 @@ fn auto_pilot(kind: &str, w: &World, inp: &mut Input, t: f32) -> Vec3 {
             c.afterburner = false;
             dir_at(hdg, -35.0)
         }
-        "turn" if climb_done || t > 40.0 => {
+        "turn" if climb_done || w.time > 40.0 => {
             // a sustained max-performance level turn to the right: aim 70 degrees right of the
             // current flight path
             c.afterburner = true;
@@ -200,6 +248,7 @@ async fn main() {
     let mut paused = false;
     let mut show_help = false;
     let mut prev_eye: Option<Vec3> = None;
+    let mut auto_state = AutoState::default();
     loop {
         let dt = hooks.fixed_dt.unwrap_or_else(get_frame_time).min(0.1);
         let instructor = fc.mode == ControlMode::Instructor;
@@ -249,7 +298,7 @@ async fn main() {
         let crashed = world.aircraft.crashed.is_some();
         if let Some(kind) = hooks.auto.as_deref() {
             if !crashed {
-                aim = Aim::new(auto_pilot(kind, &world, &mut input, sim_time));
+                aim = Aim::new(auto_pilot(kind, &world, &mut input, &mut auto_state, dt));
             }
         } else if !paused {
             aim.turn(act.aim);
