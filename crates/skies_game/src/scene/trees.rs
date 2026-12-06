@@ -62,8 +62,22 @@ fn reach(q: Quality) -> Reach {
     }
 }
 
+/// Canopy slabs of BLOCK x BLOCK tiles merged into one mesh, used when the whole block is
+/// beyond the near-tree range (keeps the GPU draw count low in the distance)
+const BLOCK: usize = 4;
+
+struct ShellBlock {
+    x0: f32,
+    z0: f32,
+    y: f32,
+    shell: Option<GpuMesh>,
+}
+
 pub struct TreeLayer {
     tiles: Vec<TreeTile>,
+    /// tiles per side
+    n: usize,
+    blocks: Vec<ShellBlock>,
     reach: Reach,
     primed: bool,
 }
@@ -88,7 +102,32 @@ impl TreeLayer {
                 tiles.push(TreeTile { x0, z0, y, trees: None, near: None, far: None, shell });
             }
         }
-        TreeLayer { tiles, reach: reach(crate::render::quality()), primed: false }
+        let nb = n.div_ceil(BLOCK);
+        let mut blocks = Vec::with_capacity(nb * nb);
+        for bz in 0..nb {
+            for bx in 0..nb {
+                let mut m = MeshBuilder::new();
+                for tz in bz * BLOCK..((bz + 1) * BLOCK).min(n) {
+                    for tx in bx * BLOCK..((bx + 1) * BLOCK).min(n) {
+                        m.append(&shells[tz * n + tx]);
+                    }
+                }
+                let (x0, z0) = (t.origin.x + (bx * BLOCK) as f32 * TILE_M, t.origin.y + (bz * BLOCK) as f32 * TILE_M);
+                let span = BLOCK as f32 * TILE_M;
+                let y = t.height(x0 + span * 0.5, z0 + span * 0.5);
+                let shell = (!m.chunks.is_empty()).then(|| gpu.upload(&m));
+                blocks.push(ShellBlock { x0, z0, y, shell });
+            }
+        }
+        TreeLayer { tiles, n, blocks, reach: reach(crate::render::quality()), primed: false }
+    }
+
+    fn block_dist(b: &ShellBlock, eye: Vec3) -> f32 {
+        let p = Vec2::new(eye.x, eye.z);
+        let lo = Vec2::new(b.x0, b.z0);
+        let dh = p.clamp(lo, lo + Vec2::splat(BLOCK as f32 * TILE_M)).distance(p);
+        let dv = (eye.y - b.y - 300.0).max(0.0);
+        (dh * dh + dv * dv).sqrt()
     }
 
     fn tile_dist(tile: &TreeTile, eye: Vec3) -> f32 {
@@ -163,19 +202,34 @@ impl TreeLayer {
     fn visible_chunks(&self, view: &View, stats: &mut Stats, max_near: f32) -> Vec<GpuChunk> {
         let mut out = Vec::new();
         let shadow = max_near < self.reach.near;
-        for tile in &self.tiles {
-            let d = Self::tile_dist(tile, view.eye);
-            let near = d < self.reach.near.min(max_near) && tile.near.is_some();
-            let meshes = [
-                if near { tile.near.as_ref() } else { None },
-                if !near && !shadow && d < self.reach.far { tile.far.as_ref() } else { None },
-                if !near && !shadow { tile.shell.as_ref() } else { None },
-            ];
-            for m in meshes.into_iter().flatten() {
-                for c in &m.chunks {
-                    if view.aabb_visible(c.min, c.max) {
-                        stats.add(c.count);
-                        out.push(GpuChunk { vb: c.vb, ib: c.ib, count: c.count, min: c.min, max: c.max });
+        let mut push = |m: &GpuMesh, out: &mut Vec<GpuChunk>| {
+            for c in &m.chunks {
+                if view.aabb_visible(c.min, c.max) {
+                    stats.add(c.count);
+                    out.push(GpuChunk { vb: c.vb, ib: c.ib, count: c.count, min: c.min, max: c.max });
+                }
+            }
+        };
+        let nb = self.n.div_ceil(BLOCK);
+        for (k, block) in self.blocks.iter().enumerate() {
+            let (bx, bz) = (k % nb, k / nb);
+            // the whole block beyond the near trees: one merged canopy mesh
+            let merged = !shadow && Self::block_dist(block, view.eye) > self.reach.near + 50.0;
+            if merged && let Some(m) = &block.shell {
+                push(m, &mut out);
+            }
+            for tz in bz * BLOCK..((bz + 1) * BLOCK).min(self.n) {
+                for tx in bx * BLOCK..((bx + 1) * BLOCK).min(self.n) {
+                    let tile = &self.tiles[tz * self.n + tx];
+                    let d = Self::tile_dist(tile, view.eye);
+                    let near = d < self.reach.near.min(max_near) && tile.near.is_some();
+                    let meshes = [
+                        if near { tile.near.as_ref() } else { None },
+                        if !near && !shadow && d < self.reach.far { tile.far.as_ref() } else { None },
+                        if !near && !shadow && !merged { tile.shell.as_ref() } else { None },
+                    ];
+                    for m in meshes.into_iter().flatten() {
+                        push(m, &mut out);
                     }
                 }
             }
