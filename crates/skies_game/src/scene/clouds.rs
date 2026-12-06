@@ -93,6 +93,11 @@ impl Clouds {
         Clouds { puffs, clouds, inside: Cell::new(0.0) }
     }
 
+    /// Centre and radius of the cloud nearest to `p` (test hooks / logging)
+    pub fn nearest(&self, p: Vec3) -> Option<(Vec3, f32)> {
+        self.clouds.iter().min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p))).map(|c| (c.0, c.1))
+    }
+
     pub fn draw(&self, gpu: &mut Gpu, view: &View, env: &Environment, stats: &mut Stats) {
         let eye = view.eye;
         let fwd = view.forward();

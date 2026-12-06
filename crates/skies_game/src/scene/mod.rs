@@ -134,6 +134,12 @@ impl Scene {
             }
         }
         let sun = Vec3::new(-0.42, 0.62, 0.52).normalize();
+        let clouds = Clouds::new(t, sun);
+        if print_stats {
+            if let Some((c, r)) = clouds.nearest(Vec3::ZERO) {
+                println!("scene: cloud nearest the field at ({:.0}, {:.0}, {:.0}) r {:.0}", c.x, c.y, c.z, r);
+            }
+        }
         Scene {
             env: Environment { sun_dir: sun, sun_color: [1.05, 0.97, 0.86], ambient: [0.42, 0.47, 0.56], fog_color: [0.74, 0.82, 0.92], fog_density: 0.000052, time: 0.0, night: 0.0, aurora: 0.0 },
             sky_top: [0.27, 0.50, 0.88],
@@ -145,7 +151,7 @@ impl Scene {
             terrain,
             trees,
             settle,
-            clouds: Clouds::new(t, sun),
+            clouds,
             sky: gpu.upload(&sky_dome()),
             time: 0.0,
             eye: Vec3::new(f32::MAX, 0.0, 0.0),

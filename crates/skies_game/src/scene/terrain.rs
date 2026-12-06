@@ -60,7 +60,8 @@ impl GroundColors {
         for _ in 1..4 {
             let prev = hard.last().unwrap();
             let h = m / 2;
-            let next: Vec<bool> = (0..h * h).map(|k| (k % h, k / h)).map(|(i, j)| [(0, 0), (1, 0), (0, 1), (1, 1)].iter().all(|&(di, dj)| prev[(j * 2 + dj) * m + i * 2 + di])).collect();
+            // mostly plain field: drawn flat with one child's colour (crisp, slightly stepped)
+            let next: Vec<bool> = (0..h * h).map(|k| (k % h, k / h)).map(|(i, j)| [(0, 0), (1, 0), (0, 1), (1, 1)].iter().filter(|&&(di, dj)| prev[(j * 2 + dj) * m + i * 2 + di]).count() >= 3).collect();
             hard.push(next);
             m = h;
         }
@@ -154,7 +155,7 @@ fn tile_mesh(t: &Terrain, colors: &GroundColors, tx: usize, tz: usize, lod: usiz
         while i < i1 {
             let inx = (i + step).min(i1);
             // plain field cells: flat colour (crisp edges) with a gentle in-field gradient
-            let flat = (lod <= 1 && colors.hard(lod, i, j)).then(|| colors.at(lod, i, j));
+            let flat = (lod <= 1 && colors.hard(lod, i, j)).then(|| colors.at(0, i + step / 2, j + step / 2));
             let col = |i: usize, j: usize| match flat {
                 Some(c) => {
                     let p = v(i, j);
