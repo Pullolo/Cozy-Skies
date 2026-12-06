@@ -20,9 +20,9 @@ const BLADES: usize = 24;
 /// Fan shaft rate at 100 % N1 (Hz): blade-pass ~2.8 kHz at full power, ~620 Hz at idle
 const SHAFT_MAX_HZ: f32 = 118.0;
 /// First compressor tone at 100 % N2 (Hz)
-const COMP_MAX_HZ: f32 = 5600.0;
+const COMP_MAX_HZ: f32 = 6300.0;
 /// Second compressor stage tone relative to the first
-const COMP2_RATIO: f32 = 1.53;
+const COMP2_RATIO: f32 = 1.38;
 /// Haystack noise levels relative to the tone amplitudes (narrow band-passes pass little
 /// of the white noise, so these are large)
 const HAY_FAN: f32 = 4.0;
@@ -88,8 +88,12 @@ impl JetVoice {
         let mut blade2 = [0.0; BLADES];
         let mut tooth_h = [0.0; BLADES];
         let mut tooth_o = [0.0; BLADES];
+        // blade irregularity: random plus a low-order pattern (stagger / imbalance), which
+        // puts sidebands at the first shaft orders around the blade-pass tone
+        let (p1, p2) = (rng.f(), rng.f());
         for k in 0..BLADES {
-            blade[k] = rng.bi();
+            let u = k as f32 / BLADES as f32;
+            blade[k] = 0.5 * rng.bi() + 0.45 * sin_turns(u + p1) + 0.35 * sin_turns(2.0 * u + p2);
             blade2[k] = rng.bi();
             tooth_h[k] = 1.0 + 0.4 * rng.bi();
             tooth_o[k] = 0.45 * rng.bi();
@@ -192,13 +196,13 @@ impl JetVoice {
         let irr = 0.10 + 0.22 * smoothstep(0.6, 1.0, n1);
 
         let roar_c = [
-            SvfCoef::new((60.0 + 110.0 * pw + 30.0 * ab) * dop, 0.75, sr),
-            SvfCoef::new((240.0 + 650.0 * pw) * dop, 0.6, sr),
-            SvfCoef::new((1300.0 + 4200.0 * pw) * dop, 0.5, sr),
+            SvfCoef::new((45.0 + 75.0 * pw + 20.0 * ab) * dop, 0.75, sr),
+            SvfCoef::new((170.0 + 400.0 * pw) * dop, 0.6, sr),
+            SvfCoef::new((1000.0 + 2600.0 * pw) * dop, 0.5, sr),
         ];
-        let roar_hi = 0.35 * (0.25 + 0.75 * pw);
+        let roar_hi = 0.22 * (0.25 + 0.75 * pw);
         let ab_lo_c = SvfCoef::new((105.0 + 55.0 * ab) * dop, 0.6, sr);
-        let ab_mid_c = SvfCoef::new(420.0 * dop, 0.55, sr);
+        let ab_mid_c = SvfCoef::new(340.0 * dop, 0.55, sr);
         let crk_c = [SvfCoef::new(950.0 * dop, 4.0, sr), SvfCoef::new(1750.0 * dop, 5.0, sr), SvfCoef::new(3100.0 * dop, 4.0, sr)];
         let crk_rate = ab * (22.0 + 50.0 * thrust) / sr;
         let crk_dec = decay_coef(0.0007, sr);
@@ -206,14 +210,14 @@ impl JetVoice {
 
         // levels (exterior ones go through the listener mix)
         let g_wmix_t = mix.gain(1.0, 0.28);
-        let g_fan_t = run * (0.040 + 0.070 * pw) * (1.0 + 0.4 * self.accel) * front;
-        let g_comp_t = run * (0.022 + 0.018 * pw) * (1.0 + 0.6 * self.accel) * front;
-        let g_buzz_t = run * 0.05 * smoothstep(0.55, 0.95, n1) * front;
-        let g_roar_t = run * (0.025 + 0.30 * thrust.powf(0.75)) * rear * mix.gain(1.0, 0.5);
-        let g_ab_t = run * 0.55 * ab.powf(0.8) * rear * mix.gain(1.0, 0.55);
+        let g_fan_t = run * (0.042 + 0.022 * pw) * (1.0 + 0.4 * self.accel) * front;
+        let g_comp_t = run * 0.017 * (1.0 + 0.6 * self.accel) * front;
+        let g_buzz_t = run * 0.035 * smoothstep(0.55, 0.95, n1) * front;
+        let g_roar_t = run * (0.03 + 0.36 * thrust.powf(0.75)) * rear * mix.gain(1.0, 0.5);
+        let g_ab_t = run * 0.8 * ab.powf(0.8) * rear * mix.gain(1.0, 0.55);
         let g_crk_t = run * 0.5 * ab * (1.0 - 0.4 * asp.max(0.0)) * mix.gain(1.0, 0.3);
         // a little whine leaks into the cockpit through the intake ducts (dry bus)
-        let g_leak_t = mix.ck * 0.3;
+        let g_leak_t = mix.ck * 0.12;
         let rev_send = 0.03 * (1.0 - mix.ck);
 
         // ---------------------------------------------------------------- per sample
@@ -263,10 +267,10 @@ impl JetVoice {
             // ---- compressor tones + haystacks
             advance(&mut self.comp_ph[0], self.comp_inc[0]);
             advance(&mut self.comp_ph[1], self.comp_inc[1]);
-            let comp = sin_turns(self.comp_ph[0]) + 0.55 * sin_turns(self.comp_ph[1]);
+            let comp = sin_turns(self.comp_ph[0]) + 0.4 * sin_turns(self.comp_ph[1]);
             let w = self.rng.bi();
             let hay_fan = self.hay[0].bp(w, &hay_c[0]) * HAY_FAN;
-            let hay_comp = (self.hay[1].bp(w, &hay_c[1]) + 0.55 * self.hay[2].bp(w, &hay_c[2])) * HAY_COMP;
+            let hay_comp = (self.hay[1].bp(w, &hay_c[1]) + 0.4 * self.hay[2].bp(w, &hay_c[2])) * HAY_COMP;
             let whine = (fan + hay_fan) * g_fan + (comp + hay_comp) * g_comp + bz * g_buzz;
 
             // ---- roar: turbulent bands (shared modulation, decorrelated noise per side)
@@ -281,7 +285,7 @@ impl JetVoice {
                 let roar = r[0].bp(pk, &roar_c[0]) * m0 + r[1].bp(pk, &roar_c[1]) * 0.75 * m1 + r[2].bp(pk, &roar_c[2]) * roar_hi * m2;
                 let lo = self.ab_lo[ch][0].lp(pk, &ab_lo_c);
                 let lo = self.ab_lo[ch][1].lp(lo, &ab_lo_c);
-                let abr = lo * 2.0 * flick + self.ab_mid[ch].bp(pk, &ab_mid_c) * 0.5 * (0.8 + 0.2 * flick);
+                let abr = lo * 2.0 * flick + self.ab_mid[ch].bp(pk, &ab_mid_c) * 0.7 * (0.8 + 0.2 * flick);
                 *out = roar * g_roar + abr * g_ab;
             }
 

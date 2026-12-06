@@ -121,6 +121,40 @@ impl Default for JetParams {
     }
 }
 
+impl JetParams {
+    /// Replace non-finite values (a simulation that blew up) with safe defaults, so one bad
+    /// frame can't poison the filters
+    pub fn sanitized(mut self) -> JetParams {
+        let d = JetParams::default();
+        let fin = |x: f32, def: f32| if x.is_finite() { x } else { def };
+        self.power = fin(self.power, d.power);
+        self.n1 = fin(self.n1, d.n1);
+        self.n2 = fin(self.n2, d.n2);
+        self.thrust = fin(self.thrust, d.thrust);
+        self.ab = fin(self.ab, d.ab);
+        self.running = fin(self.running, d.running);
+        self.wind = fin(self.wind, d.wind);
+        self.tas = fin(self.tas, d.tas);
+        self.buffet = fin(self.buffet, d.buffet);
+        self.airbrake = fin(self.airbrake, d.airbrake);
+        self.gear = fin(self.gear, d.gear);
+        self.airborne = fin(self.airborne, d.airborne);
+        self.stall_warning = fin(self.stall_warning, d.stall_warning);
+        self.over_g = fin(self.over_g, d.over_g);
+        self.grey = fin(self.grey, d.grey);
+        self.roll_speed = fin(self.roll_speed, d.roll_speed);
+        self.load = fin(self.load, d.load);
+        self.rough = fin(self.rough, d.rough);
+        self.skid = fin(self.skid, d.skid);
+        self.gear_motor = fin(self.gear_motor, d.gear_motor);
+        self.scrape = fin(self.scrape, d.scrape);
+        self.distance = fin(self.distance, d.distance);
+        self.doppler = fin(self.doppler, d.doppler);
+        self.aspect = fin(self.aspect, d.aspect);
+        self
+    }
+}
+
 /// One-shot effects
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ShotKind {
@@ -283,6 +317,7 @@ impl Synth {
     pub fn handle(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Frame(p) => {
+                let p = p.sanitized();
                 if self.have_params && self.age < self.sr as u64 {
                     self.interval += (self.age as f32 - self.interval) * 0.2;
                 }
@@ -418,22 +453,6 @@ impl Synth {
         self.pre_peak = peak;
         self.lim_env = flush(self.lim_env);
         self.fade = flush(self.fade);
-    }
-
-    /// Convenience: render interleaved stereo
-    #[cfg(test)]
-    pub fn render_interleaved(&mut self, out: &mut [f32]) {
-        let frames = out.len() / 2;
-        let mut done = 0;
-        while done < frames {
-            let n = (frames - done).min(BLOCK);
-            self.render_block(n);
-            for i in 0..n {
-                out[(done + i) * 2] = self.out_l[i];
-                out[(done + i) * 2 + 1] = self.out_r[i];
-            }
-            done += n;
-        }
     }
 }
 

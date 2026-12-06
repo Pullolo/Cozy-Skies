@@ -100,7 +100,7 @@ impl AirVoice {
         // the wind is the cockpit's loudest sound at speed; outside it is the airframe noise
         let level = w.powf(1.1) * 0.11;
         let g_wind_ext_t = level * (1.0 - mix.ck) * 0.55 * mix.dist_gain;
-        let g_wind_dry_t = level * mix.ck;
+        let g_wind_dry_t = level * mix.ck * 2.4;
         let g_hiss_t = mix.ck * w.powf(0.9) * 0.05;
         let g_drag_t = self.drag * 0.20 * mix.gain(0.6, 1.0);
         let g_ecs_t = mix.ck * 0.010 * (p.running > 0.5) as u8 as f32;

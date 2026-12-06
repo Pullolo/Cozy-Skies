@@ -130,16 +130,22 @@ impl ShotPool {
 
     pub fn play(&mut self, kind: ShotKind) {
         let r = &mut self.rng;
+        let fin = |x: f32| if x.is_finite() { x.max(0.0) } else { 0.0 };
+        let kind = match kind {
+            ShotKind::Touchdown { sink, speed, nose } => ShotKind::Touchdown { sink: fin(sink), speed: fin(speed), nose },
+            ShotKind::Crash { speed } => ShotKind::Crash { speed: fin(speed) },
+            k => k,
+        };
         match kind {
             ShotKind::Touchdown { sink, speed, nose } => {
                 let sink_n = smoothstep(0.2, 2.5, sink);
                 let sp_n = smoothstep(20.0, 80.0, speed);
-                let k = if nose { 0.6 } else { 1.0 };
+                let k = if nose { 0.75 } else { 1.0 };
                 let pitch = if nose { 1.22 } else { 1.0 } * r.range(0.95, 1.05);
                 // tyre chirp: a squeal sliding down as the wheel spins up, a puff of smoke
                 // hiss and the tyre's own small thump
                 self.start_touchdown(Layers {
-                    sq_amp: 0.17 * k * (0.35 + 0.65 * sp_n) * (0.55 + 0.45 * sink_n),
+                    sq_amp: 0.22 * k * (0.35 + 0.65 * sp_n) * (0.6 + 0.4 * sink_n),
                     sq_f0: 1080.0 * pitch,
                     sq_f1: 700.0 * pitch,
                     sq_dur: 0.07 + 0.24 * sp_n * (0.6 + 0.4 * sink_n),
@@ -151,13 +157,13 @@ impl ShotPool {
                     nz_sweep: 0.1,
                     nz_q: 0.8,
                     nz_bp: true,
-                    th_amp: 0.12 * k * (0.3 + 0.7 * sink_n),
+                    th_amp: 0.16 * k * (0.45 + 0.55 * sink_n),
                     th_f0: 75.0,
                     th_f1: 50.0,
                     th_sweep: 0.05,
                     th_dec: 0.06,
                     out_gain: 1.0,
-                    ck_gain: 0.7,
+                    ck_gain: 1.0,
                     rev: 0.05,
                     ..Default::default()
                 });
@@ -273,7 +279,7 @@ impl ShotPool {
                     ru_att: 0.06,
                     ru_dec: 2.2,
                     ru_fc: 140.0,
-                    md: [(320.0 * d, 0.25, 0.15 * s), (770.0 * d, 0.18, 0.12 * s), (1650.0 * d, 0.12, 0.08 * s)],
+                    md: [(320.0 * d, 0.12, 0.15 * s), (770.0 * d, 0.09, 0.12 * s), (1650.0 * d, 0.06, 0.08 * s)],
                     cr_amp: 0.5 * s,
                     cr_rate: 90.0,
                     cr_dec: 1.0,
