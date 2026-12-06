@@ -1,0 +1,9 @@
+[package]
+name = "skies_core"
+version = "0.1.0"
+edition = "2024"
+description = "Headless flight simulation for Cozy Skies (no graphics)"
+
+[dependencies]
+# same glam as macroquad 0.4 re-exports, so math types pass straight to the renderer
+glam = "0.27"
