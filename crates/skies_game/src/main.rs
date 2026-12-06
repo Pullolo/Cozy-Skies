@@ -118,6 +118,25 @@ fn auto_pilot(kind: &str, w: &World, inp: &mut Input, t: f32) -> Vec3 {
     }
     let climb_done = a.pos.y > w.terrain.airfield.elevation + 500.0;
     match kind {
+        "chase" if airborne => {
+            // lead pursuit of the first traffic aircraft
+            let Some(tr) = w.traffic.first() else { return dir_at(hdg, 0.0) };
+            let t = &tr.aircraft;
+            let d = t.pos - a.pos;
+            let dist = d.length();
+            let lead = dist / 400.0;
+            // close in at up to +250 km/h, then sit 300 m behind
+            let want = t.tele.ias + ((dist - 300.0) * 0.08).clamp(-25.0, 70.0);
+            let err = want - tl.ias;
+            c.throttle = (0.75 + err * 0.03).clamp(0.0, 1.0);
+            c.afterburner = err > 25.0;
+            let mut aim = (t.pos + t.vel * lead - a.pos).normalize();
+            // keep clear of the ground
+            if agl < 300.0 {
+                aim = (aim + Vec3::Y * (300.0 - agl) * 0.004).normalize();
+            }
+            aim
+        }
         "dive" => {
             c.throttle = 0.6;
             c.afterburner = false;
@@ -151,6 +170,10 @@ async fn main() {
     let terrain = Arc::new(Terrain::generate(seed));
     let params = AircraftParams::default();
     let mut world = World::new(terrain.clone(), params.clone(), hooks.spawn);
+    // a second aircraft flying a loop around the valley, to chase (SKIES_TRAFFIC=0: none)
+    if std::env::var("SKIES_TRAFFIC").map_or(true, |v| v != "0") {
+        world.traffic.push(skies_core::traffic::Traffic::circuit(&terrain, params.clone(), 4500.0, 700.0));
+    }
     let mut input = Input::new(world.aircraft.controls);
     let mut fc = FlightControl::default();
     if hooks.manual {
@@ -272,17 +295,32 @@ async fn main() {
         let model = Mat4::from_rotation_translation(rot, pos);
         let pose = JetPose::from_aircraft(a, sim_time);
         let cockpit = cam.mode == CamMode::Cockpit;
+        let others: Vec<(Mat4, JetPose)> = world
+            .traffic
+            .iter()
+            .filter(|t| t.aircraft.pos.distance(view.eye) < 25_000.0)
+            .map(|t| {
+                let (p, r) = t.render_pose(alpha);
+                (Mat4::from_rotation_translation(r, p), JetPose::from_aircraft(&t.aircraft, sim_time))
+            })
+            .collect();
         let shadows = gpu.begin_frame(render::quality());
         if shadows {
             if let Some(light) = gpu.begin_shadow(pos, &env) {
                 scene.draw_shadow_casters(&mut gpu, &light);
                 jet.draw(&mut gpu, &light, &env, model, &pose, false);
+                for (m, p) in &others {
+                    jet.draw(&mut gpu, &light, &env, *m, p, false);
+                }
                 gpu.end_shadow();
             }
         }
         gpu.begin_scene(0, 0, (sw * dpi) as i32, (sh * dpi) as i32);
         scene.draw_opaque(&mut gpu, &view);
         jet.draw(&mut gpu, &view, &env, model, &pose, cockpit);
+        for (m, p) in &others {
+            jet.draw(&mut gpu, &view, &env, *m, p, false);
+        }
         let cam_rot = camera::look_rot(cam.target - cam.eye, cam.up);
         fx.draw(&mut gpu, &view, &env, cam_rot);
         gpu.end_scene();

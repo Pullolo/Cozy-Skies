@@ -148,7 +148,13 @@ impl FlightCam {
 
     pub fn update(&mut self, inp: &CamInput) {
         let dt = inp.dt;
-        let base = inp.aim.unwrap_or(inp.rot);
+        let base = if inp.crashed {
+            // the wreck lies at any angle: look at it from a level frame
+            let f = inp.rot * Vec3::NEG_Z;
+            look_rot(Vec3::new(f.x, 0.0, f.z).normalize_or(Vec3::NEG_Z), Vec3::Y)
+        } else {
+            inp.aim.unwrap_or(inp.rot)
+        };
         if !self.initialized {
             self.follow_rot = base;
             self.vel_s = inp.vel;

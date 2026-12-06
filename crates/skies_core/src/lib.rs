@@ -14,5 +14,6 @@ pub mod params;
 pub mod rng;
 pub mod sim;
 pub mod terrain;
+pub mod traffic;
 
 pub use glam;

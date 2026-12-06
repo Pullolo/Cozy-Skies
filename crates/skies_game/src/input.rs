@@ -80,6 +80,9 @@ pub struct Input {
     pad_prev: PadState,
     last_mouse: Option<Vec2>,
     pub grabbed: bool,
+    /// Parking brake from a (re)start on the runway, released by the first throttle or brake
+    /// input
+    parking: bool,
     /// Mouse sensitivity (rad per pixel)
     pub sensitivity: f32,
     #[cfg(any(windows, target_os = "macos", feature = "gamepad-linux"))]
@@ -113,6 +116,7 @@ impl Input {
             pad_prev: PadState::default(),
             last_mouse: None,
             grabbed: false,
+            parking: pilot.wheel_brake > 0.5,
             sensitivity: 0.0022,
             #[cfg(any(windows, target_os = "macos", feature = "gamepad-linux"))]
             backend: pad::Backend::new(),
@@ -122,6 +126,7 @@ impl Input {
     /// After a reset: take the levers from the new aircraft, centre the stick
     pub fn reset(&mut self, pilot: ControlInputs) {
         self.pilot = pilot;
+        self.parking = pilot.wheel_brake > 0.5;
         self.key_pitch = 0.0;
         self.key_roll = 0.0;
         self.key_yaw = 0.0;
@@ -210,7 +215,10 @@ impl Input {
             c.flaps = (c.flaps + 1) % 3;
         }
         let brake = key(KeyCode::B) || pad.down(PadButton::B);
-        c.wheel_brake = if brake { 1.0 } else { 0.0 };
+        if self.parking && (c.throttle > 0.02 || brake) {
+            self.parking = false;
+        }
+        c.wheel_brake = if brake || self.parking { 1.0 } else { 0.0 };
         c.airbrake = brake;
 
         act.reset = is_key_pressed(KeyCode::R) || pressed(PadButton::Start);

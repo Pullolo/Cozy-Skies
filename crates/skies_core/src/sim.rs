@@ -4,6 +4,7 @@
 use crate::aircraft::{Aircraft, AircraftEvent, ControlInputs};
 use crate::params::AircraftParams;
 use crate::terrain::Terrain;
+use crate::traffic::Traffic;
 use glam::{Quat, Vec3};
 use std::sync::Arc;
 
@@ -36,12 +37,14 @@ pub struct World {
     pub spawn: Spawn,
     /// Physics steps run in the last `update` (perf / tests)
     pub last_steps: u32,
+    /// Other aircraft flying their routes (targets to chase)
+    pub traffic: Vec<Traffic>,
 }
 
 impl World {
     pub fn new(terrain: Arc<Terrain>, params: AircraftParams, spawn: Spawn) -> World {
         let aircraft = Self::spawn_aircraft(&terrain, params, spawn);
-        World { prev_pos: aircraft.pos, prev_rot: aircraft.rot, aircraft, terrain, acc: 0.0, time: 0.0, events: Vec::new(), spawn, last_steps: 0 }
+        World { prev_pos: aircraft.pos, prev_rot: aircraft.rot, aircraft, terrain, acc: 0.0, time: 0.0, events: Vec::new(), spawn, last_steps: 0, traffic: Vec::new() }
     }
 
     pub fn spawn_aircraft(terrain: &Terrain, params: AircraftParams, spawn: Spawn) -> Aircraft {
@@ -80,6 +83,9 @@ impl World {
         self.prev_pos = self.aircraft.pos;
         self.prev_rot = self.aircraft.rot;
         self.aircraft.step(input, &self.terrain, DT, &mut self.events);
+        for t in &mut self.traffic {
+            t.step(&self.terrain, DT);
+        }
         self.time += DT as f64;
     }
 

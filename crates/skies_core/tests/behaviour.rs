@@ -180,3 +180,40 @@ fn limiter_holds_nine_g_at_high_speed() {
     let free = lab::hard_turn(950.0, 1500.0, false);
     assert!(free.metric("max_nz") > 9.8, "without the limiter the pull should over-G\n{}", free.summary());
 }
+
+/// The target aircraft flies its loop around the valley for minutes without help.
+#[test]
+fn traffic_flies_its_circuit() {
+    use skies_core::params::AircraftParams;
+    use skies_core::sim::{Spawn, World};
+    use skies_core::terrain::Terrain;
+    use skies_core::traffic::Traffic;
+    use std::sync::Arc;
+
+    let terrain = Arc::new(Terrain::generate(7));
+    let mut world = World::new(terrain.clone(), AircraftParams::default(), Spawn::Runway(0));
+    world.traffic.push(Traffic::circuit(&terrain, AircraftParams::default(), 4500.0, 700.0));
+    let mut visited = 0;
+    let mut last = world.traffic[0].next;
+    let mut min_agl = f32::MAX;
+    let mut max_nz: f32 = 0.0;
+    for _ in 0..(240 * 60 * 4) {
+        world.step(&world.aircraft.controls.clone());
+        let t = &world.traffic[0];
+        if t.next != last {
+            visited += 1;
+            last = t.next;
+        }
+        let a = &t.aircraft;
+        if a.tele.tas > 0.0 {
+            min_agl = min_agl.min(a.pos.y - terrain.height(a.pos.x, a.pos.z));
+            max_nz = max_nz.max(a.tele.nz);
+        }
+        assert!(a.crashed.is_none(), "traffic crashed");
+    }
+    let ias = world.traffic[0].aircraft.tele.ias * 3.6;
+    assert!(visited >= 8, "only {visited} waypoints in 4 minutes");
+    assert!(min_agl > 120.0, "came within {min_agl:.0} m of the ground");
+    assert!((ias - 612.0).abs() < 60.0, "speed {ias:.0} km/h");
+    assert!(max_nz < 6.0, "pulled {max_nz:.1} g");
+}
