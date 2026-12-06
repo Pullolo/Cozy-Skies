@@ -10,6 +10,7 @@ mod buildings;
 mod land;
 mod lights;
 mod paint;
+mod settle;
 mod terrain;
 mod trees;
 
@@ -18,6 +19,7 @@ use crate::render::mesh::{mix, MeshBuilder};
 use crate::render::post::Grade;
 use airfield::AirfieldLayer;
 use land::Land;
+use settle::SettleLayer;
 use macroquad::math::{Mat4, Vec3};
 use skies_core::terrain::Terrain;
 use std::cell::Cell;
@@ -73,6 +75,7 @@ pub struct Scene {
     land: Land,
     terrain: TerrainLayer,
     trees: TreeLayer,
+    settle: SettleLayer,
     sky: GpuMesh,
     field: AirfieldLayer,
     time: f32,
@@ -115,11 +118,17 @@ impl Scene {
         let land = Land::plan(t);
         let t1 = std::time::Instant::now();
         let terrain = TerrainLayer::build(t, &land, gpu);
-        let trees = TreeLayer::new(t, &land, gpu);
         let t2 = std::time::Instant::now();
+        let trees = TreeLayer::new(t, &land, gpu);
+        let settle = SettleLayer::build(t, &land, gpu);
+        let t3 = std::time::Instant::now();
         let print_stats = std::env::var("SKIES_SCENE_STATS").is_ok();
         if print_stats {
-            println!("scene: land plan {:.0} ms, terrain {:.0} ms, {} villages, {} houses, {} roads", (t1 - t0).as_secs_f32() * 1000.0, (t2 - t1).as_secs_f32() * 1000.0, land.villages.len(), land.houses.len(), land.roads.len());
+            let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f32() * 1000.0;
+            println!("scene: land plan {:.0} ms, terrain {:.0} ms, canopy+villages {:.0} ms, {} villages, {} houses, {} roads", ms(t0, t1), ms(t1, t2), ms(t2, t3), land.villages.len(), land.houses.len(), land.roads.len());
+            for v in &land.villages {
+                println!("scene: village at ({:.0}, {:.0}) r {:.0}", v.center.x, v.center.y, v.radius);
+            }
         }
         let sun = Vec3::new(-0.42, 0.62, 0.52).normalize();
         Scene {
@@ -132,6 +141,7 @@ impl Scene {
             land,
             terrain,
             trees,
+            settle,
             sky: gpu.upload(&sky_dome()),
             time: 0.0,
             eye: Vec3::new(f32::MAX, 0.0, 0.0),
@@ -163,6 +173,7 @@ impl Scene {
         let env = self.frame_env();
         self.field.draw_shadow_casters(gpu, light, &env, self.time);
         self.trees.draw_shadow_casters(gpu, light, &env);
+        self.settle.draw_shadow_casters(gpu, light, &env);
     }
 
     pub fn draw_opaque(&self, gpu: &mut Gpu, view: &View) {
@@ -173,11 +184,12 @@ impl Scene {
         if let Some(w) = &self.terrain.water {
             gpu.draw_water(w, view, &env, mix(self.sky_horizon, self.sky_top, 0.4), self.water_shallow);
         }
+        self.settle.draw_ground(gpu, view, &env, &mut st);
         self.field.draw_ground(gpu, view, &env, &mut st);
         self.field.draw_objects(gpu, view, &env, self.time, &mut st);
+        self.settle.draw_objects(gpu, view, &env, &mut st);
         self.trees.draw(gpu, view, &env, &mut st);
         self.field.draw_lights(gpu, view, &env, self.time, &mut st);
-        let _ = &self.land;
         self.stats.set(st);
     }
 
