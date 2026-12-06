@@ -227,7 +227,7 @@ pub(super) fn paused(h: &Hud, p: &mut Painter) {
     let k = sw.min(sh) / 720.0;
     let c = vec2(sw * 0.5, sh * 0.5);
     let r = Rect::new(c.x - 110.0 * k, c.y - 38.0 * k, 220.0 * k, 76.0 * k);
-    p.fill_round_rect(r, 8.0 * k, Color::new(0.02, 0.04, 0.05, 0.78), 10.0 * k);
+    p.fill_round_rect(r, 8.0 * k, Color::new(0.02, 0.04, 0.05, 0.9), 10.0 * k);
     p.flush();
     let (white, key) = panel_inks(k);
     let edge = [vec2(r.x, r.y), vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)];

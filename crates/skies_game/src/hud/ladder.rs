@@ -1,6 +1,7 @@
 //! Conformal symbols, placed by projecting world directions through the camera: the pitch
-//! ladder (horizon + 5-degree rungs in the vertical plane of the flight path), the flight
-//! path marker, the boresight "W" and the instructor's aim marker.
+//! ladder (horizon + 5-degree rungs in the vertical plane of the flight path; the rungs only
+//! in the cockpit), the flight path marker, the boresight "W" and the instructor's aim
+//! marker. Also the cockpit's bank-angle scale.
 use super::layout::*;
 use super::paint::{Align, Ink, Painter};
 use super::{Hud, WARM_WHITE, smoothstep};

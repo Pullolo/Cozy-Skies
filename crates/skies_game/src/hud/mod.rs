@@ -7,10 +7,12 @@
 //!
 //! Layout is in design units: one unit is one pixel of a 720 px tall window (scaled by
 //! `min(screen_w, screen_h) / 720`), relative to the HUD centre. In the cockpit the HUD is a
-//! smaller field in the screen centre (as if on the combiner glass) with the heading tape at
-//! the bottom; in the external cameras it is larger, heading tape at the top. The ladder,
-//! flight path marker, boresight and aim marker are always placed by projecting world
-//! directions through the camera, so the horizon line overlays the real horizon.
+//! smaller field in the screen centre (as if on the combiner glass) with the full pitch
+//! ladder, a bank-angle scale and the heading tape at the bottom; in the external cameras it
+//! is larger and compact (heading tape at the top, horizon line but no ladder rungs over the
+//! jet). The ladder, flight path marker, boresight and aim marker are always placed by
+//! projecting world directions through the camera, so the horizon line overlays the real
+//! horizon.
 //!
 //! Test hook: `SKIES_HUD_DEMO=<name>[,<name>...]` fakes selected values for screenshots (see
 //! `demo.rs`).
