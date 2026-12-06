@@ -125,3 +125,58 @@ fn top_speed_at_sea_level() {
     let run = lab::top_speed(300.0, 120.0);
     check(&run, "ias_kmh", 1200.0, 1400.0);
 }
+
+/// The game's control path (instructor at the physics rate through `World::update_with`):
+/// an aim direction 90 degrees to the right and 10 degrees up is reached and then held, and
+/// stick input takes the pitch axis over.
+#[test]
+fn instructor_turns_to_the_aim_and_stick_overrides() {
+    use skies_core::control::FlightControl;
+    use skies_core::glam::Vec3;
+    use skies_core::params::AircraftParams;
+    use skies_core::sim::{Spawn, World};
+
+    let mut world = World::new(lab::flat_terrain(), AircraftParams::default(), Spawn::Air { dist: 0.0, height: 2000.0, speed: 160.0 });
+    world.aircraft.controls.gear_down = false;
+    let mut pilot = world.aircraft.controls;
+    pilot.gear_down = false;
+    pilot.throttle = 0.85;
+    let mut fc = FlightControl::default();
+    fc.reset(&world.aircraft);
+    let fwd = world.aircraft.forward();
+    let right = fwd.cross(Vec3::Y).normalize();
+    let el = 10f32.to_radians();
+    let aim = (right * el.cos() + Vec3::Y * el.sin()).normalize();
+    let mut max_nz: f32 = 0.0;
+    for _ in 0..(20 * 60) {
+        world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, aim, dt));
+        max_nz = max_nz.max(world.aircraft.tele.nz);
+    }
+    let a = &world.aircraft;
+    let off = a.vel.normalize().angle_between(aim).to_degrees();
+    assert!(a.crashed.is_none(), "crashed");
+    assert!(off < 3.0, "flight path {off:.1} deg off the aim after 20 s");
+    assert!(max_nz < 9.5, "limiter let {max_nz:.1} g through");
+    assert!(a.tele.bank.abs() < 10.0, "wings not level on the aim: bank {:.1}", a.tele.bank);
+
+    // pull with the stick: the instructor lets go of the pitch axis
+    pilot.pitch = 0.6;
+    let mut nz_pull: f32 = 0.0;
+    for _ in 0..60 {
+        world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, aim, dt));
+        nz_pull = nz_pull.max(world.aircraft.tele.nz);
+    }
+    assert!(fc.overriding);
+    assert!(nz_pull > 3.0, "stick pull ignored: {nz_pull:.1} g");
+}
+
+/// Fast and low, the limiter lets the pilot reach the G limit but not beyond; without it the
+/// same pull goes well past 9 g.
+#[test]
+fn limiter_holds_nine_g_at_high_speed() {
+    let run = lab::hard_turn(950.0, 1500.0, true);
+    not_crashed(&run);
+    check(&run, "max_nz", 8.0, 9.6);
+    let free = lab::hard_turn(950.0, 1500.0, false);
+    assert!(free.metric("max_nz") > 9.8, "without the limiter the pull should over-G\n{}", free.summary());
+}

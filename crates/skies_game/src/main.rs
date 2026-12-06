@@ -1,17 +1,21 @@
 //! Cozy Skies: flying a fighter jet over a procedural valley (proof of concept).
 mod audio;
 mod camera;
+mod fx;
 mod hud;
+mod input;
 mod models;
 mod render;
 mod scene;
 
-use camera::{CamMode, FlightCam};
+use camera::{Aim, CamInput, CamMode, FlightCam};
+use input::Input;
 use macroquad::prelude::*;
 use models::jet::{JetModel, JetPose};
 use render::gpu::Gpu;
 use scene::Scene;
-use skies_core::aircraft::ControlInputs;
+use skies_core::aero::smoothstep;
+use skies_core::control::{ControlMode, FlightControl};
 use skies_core::params::AircraftParams;
 use skies_core::sim::{Spawn, World};
 use skies_core::terrain::Terrain;
@@ -40,6 +44,11 @@ struct Hooks {
     fixed_dt: Option<f32>,
     cam: Option<CamMode>,
     spawn: Spawn,
+    /// Scripted pilot for tests and screenshots: "takeoff", "turn" (takeoff, then a hard
+    /// turn), "pattern" (takeoff, circuit, landing approach)
+    auto: Option<String>,
+    /// Start in manual mode
+    manual: bool,
 }
 
 impl Hooks {
@@ -74,32 +83,65 @@ impl Hooks {
             fixed_dt: get("SKIES_FIXED_DT").and_then(|v| v.parse().ok()),
             cam,
             spawn,
+            auto: get("SKIES_AUTO"),
+            manual: get("SKIES_MANUAL").is_some(),
         }
     }
 }
 
-/// Simple keyboard controls (the full input layer comes later)
-fn keyboard_controls(c: &mut ControlInputs, dt: f32) {
-    let axis = |neg: KeyCode, pos: KeyCode| (is_key_down(pos) as i32 - is_key_down(neg) as i32) as f32;
-    if is_key_down(KeyCode::W) {
-        c.throttle = (c.throttle + dt * 0.6).min(1.0);
+/// The scripted test pilot: flies through the same inputs as the player (levers and the
+/// instructor's aim). Returns the aim direction to use.
+fn auto_pilot(kind: &str, w: &World, inp: &mut Input, t: f32) -> Vec3 {
+    let _ = t;
+    let a = &w.aircraft;
+    let tl = &a.tele;
+    let c = &mut inp.pilot;
+    let hdg = w.terrain.airfield.runway.heading_deg.to_radians();
+    let dir_at = |hdg: f32, el_deg: f32| {
+        let e = el_deg.to_radians();
+        Vec3::new(hdg.sin() * e.cos(), e.sin(), -hdg.cos() * e.cos())
+    };
+    c.wheel_brake = 0.0;
+    c.airbrake = false;
+    let agl = tl.radar_alt;
+    let airborne = !tl.on_ground;
+    if !airborne && tl.ias * 3.6 < 250.0 && agl < 3.0 && kind != "dive" {
+        c.throttle = 1.0;
+        c.afterburner = true;
+        return dir_at(hdg, 0.0);
     }
-    if is_key_down(KeyCode::S) {
-        c.throttle = (c.throttle - dt * 0.6).max(0.0);
+    if airborne && agl > 12.0 {
+        c.gear_down = false;
     }
-    c.afterburner = is_key_down(KeyCode::LeftShift) && c.throttle > 0.99;
-    c.pitch = axis(KeyCode::Up, KeyCode::Down);
-    c.roll = axis(KeyCode::Left, KeyCode::Right);
-    c.yaw = axis(KeyCode::A, KeyCode::D);
-    c.nose_steer = c.yaw;
-    if is_key_pressed(KeyCode::G) {
-        c.gear_down = !c.gear_down;
+    if agl > 150.0 {
+        c.flaps = 0;
     }
-    if is_key_pressed(KeyCode::F) {
-        c.flaps = (c.flaps + 1) % 3;
+    let climb_done = a.pos.y > w.terrain.airfield.elevation + 500.0;
+    match kind {
+        "dive" => {
+            c.throttle = 0.6;
+            c.afterburner = false;
+            dir_at(hdg, -35.0)
+        }
+        "turn" if climb_done || t > 40.0 => {
+            // a sustained max-performance level turn to the right: aim 70 degrees right of the
+            // current flight path
+            c.afterburner = true;
+            c.throttle = 1.0;
+            let v = a.vel;
+            let h = v.x.atan2(-v.z) + 70f32.to_radians();
+            dir_at(h, 0.0)
+        }
+        _ => {
+            if agl > 300.0 {
+                c.afterburner = false;
+                c.throttle = 0.9;
+                dir_at(hdg, 3.0)
+            } else {
+                dir_at(hdg, 11.0)
+            }
+        }
     }
-    c.wheel_brake = if is_key_down(KeyCode::B) { 1.0 } else { 0.0 };
-    c.airbrake = is_key_down(KeyCode::B);
 }
 
 #[macroquad::main(window_conf)]
@@ -109,36 +151,117 @@ async fn main() {
     let terrain = Arc::new(Terrain::generate(seed));
     let params = AircraftParams::default();
     let mut world = World::new(terrain.clone(), params.clone(), hooks.spawn);
-    let mut controls = world.aircraft.controls;
+    let mut input = Input::new(world.aircraft.controls);
+    let mut fc = FlightControl::default();
+    if hooks.manual {
+        fc.mode = ControlMode::Manual;
+    }
+    fc.reset(&world.aircraft);
+    let mut aim = Aim::new(flight_path(&world.aircraft));
     let mut gpu = Gpu::new();
     let scene = Scene::build(&terrain, &mut gpu);
     let jet = JetModel::new(&mut gpu, &params);
+    let mut fx = fx::Fx::new();
     let mut cam = FlightCam::new();
     if let Some(m) = hooks.cam {
         cam.mode = m;
     }
     audio::init();
+    // capture the mouse for the instructor right away (not in scripted / headless runs)
+    let scripted = hooks.fixed_dt.is_some() || hooks.auto.is_some();
+    if !scripted {
+        input.grab(true);
+    }
     let mut sim_time = 0.0f32;
     let mut shot_i = 0usize;
+    let mut paused = false;
+    let mut show_help = false;
+    let mut prev_eye: Option<Vec3> = None;
     loop {
         let dt = hooks.fixed_dt.unwrap_or_else(get_frame_time).min(0.1);
-        keyboard_controls(&mut controls, dt);
-        if is_key_pressed(KeyCode::R) {
+        let instructor = fc.mode == ControlMode::Instructor;
+        let act = input.update(dt, instructor);
+        if act.toggle_pause {
+            paused = !paused;
+        }
+        if act.toggle_help {
+            show_help = !show_help;
+        }
+        if act.toggle_limiter {
+            fc.lim.enabled = !fc.lim.enabled;
+        }
+        if act.camera {
+            cam.cycle();
+        }
+        if act.toggle_mode {
+            fc.mode = if instructor { ControlMode::Manual } else { ControlMode::Instructor };
+            fc.reset(&world.aircraft);
+            aim = Aim::new(flight_path(&world.aircraft));
+            // manual mode starts trimmed where the instructor left the stick
+            if fc.mode == ControlMode::Manual {
+                input.pilot.pitch_trim = (world.aircraft.controls.pitch + world.aircraft.controls.pitch_trim).clamp(-1.0, 1.0);
+            } else {
+                input.pilot.pitch_trim = 0.0;
+            }
+        }
+        if act.trim && fc.mode == ControlMode::Manual {
+            input.pilot.pitch_trim = (input.pilot.pitch_trim + input.pilot.pitch).clamp(-1.0, 1.0);
+        }
+        if act.reset {
             world.reset(world.spawn);
-            controls = world.aircraft.controls;
+            input.reset(world.aircraft.controls);
+            fc.reset(&world.aircraft);
+            aim = Aim::new(flight_path(&world.aircraft));
+            fx.clear();
             cam.snap();
+            paused = false;
         }
-        if is_key_pressed(KeyCode::C) {
-            cam.mode = match cam.mode {
-                CamMode::Chase => CamMode::Cockpit,
-                _ => CamMode::Chase,
-            };
+        let instructor = fc.mode == ControlMode::Instructor;
+
+        // ------------------------------------------------------------------ aim
+        let crashed = world.aircraft.crashed.is_some();
+        if let Some(kind) = hooks.auto.as_deref() {
+            if !crashed {
+                aim = Aim::new(auto_pilot(kind, &world, &mut input, sim_time));
+            }
+        } else if !paused {
+            aim.turn(act.aim);
+            // the aim follows the flight path while the stick flies (or nobody does)
+            if !instructor || fc.overriding || act.stick_active || crashed {
+                aim.follow(flight_path(&world.aircraft), 5.0, dt);
+            }
+            aim.level(dt);
         }
-        let alpha = world.update(dt, &controls);
+        let aim_dir = aim.dir();
+
+        // ------------------------------------------------------------------ simulate
+        let step_dt = if paused { 0.0 } else { dt };
+        let pilot = input.pilot;
+        let alpha = world.update_with(step_dt, |a, sdt| fc.controls(a, &pilot, aim_dir, sdt));
         let events = world.take_events();
-        sim_time += dt;
+        sim_time += step_dt;
+        fx.update(&world.aircraft, &events, step_dt);
         let (pos, rot) = world.render_pose(alpha);
-        cam.update(pos, rot, params.eye, &terrain, dt);
+        let a = &world.aircraft;
+        let tl = &a.tele;
+        let shake = (smoothstep(5.0, 9.5, tl.nz.abs()) * 0.7)
+            .max(tl.stall * smoothstep(40.0, 110.0, tl.tas) * 0.8)
+            .max(if tl.on_ground { smoothstep(15.0, 90.0, tl.tas) * 0.18 } else { 0.0 })
+            .max(fx.impact);
+        cam.update(&CamInput {
+            pos,
+            rot,
+            vel: a.vel,
+            eye_local: params.eye,
+            aim: (instructor && !crashed).then_some(aim.rot),
+            look: act.look,
+            free_look: act.free_look,
+            shake: if paused { 0.0 } else { shake },
+            crashed,
+            terrain: &terrain,
+            time: sim_time,
+            dt: step_dt.max(if paused { dt } else { 0.0 }),
+        });
 
         // ------------------------------------------------------------------ 3D
         let dpi = screen_dpi_scale();
@@ -147,7 +270,7 @@ async fn main() {
         let mut env = scene.env;
         env.time = sim_time;
         let model = Mat4::from_rotation_translation(rot, pos);
-        let pose = JetPose::from_aircraft(&world.aircraft, sim_time);
+        let pose = JetPose::from_aircraft(a, sim_time);
         let cockpit = cam.mode == CamMode::Cockpit;
         let shadows = gpu.begin_frame(render::quality());
         if shadows {
@@ -160,30 +283,40 @@ async fn main() {
         gpu.begin_scene(0, 0, (sw * dpi) as i32, (sh * dpi) as i32);
         scene.draw_opaque(&mut gpu, &view);
         jet.draw(&mut gpu, &view, &env, model, &pose, cockpit);
+        let cam_rot = camera::look_rot(cam.target - cam.eye, cam.up);
+        fx.draw(&mut gpu, &view, &env, cam_rot);
         gpu.end_scene();
         gpu.finish_frame(&scene.grade, sim_time);
 
         // ------------------------------------------------------------------ 2D
         hud::draw(&hud::HudState {
-            aircraft: &world.aircraft,
+            aircraft: a,
             view_proj: view.view_proj,
             eye: view.eye,
             screen_w: sw,
             screen_h: sh,
             cockpit,
-            instructor: false,
-            limiter: true,
-            aim_dir: None,
+            instructor,
+            limiter: fc.lim.enabled,
+            aim_dir: instructor.then_some(aim_dir),
             time: sim_time,
-            show_help: false,
+            show_help,
         });
+        // closing speed between the aircraft and the listener (Doppler): + = approaching
+        let cam_vel = match prev_eye {
+            Some(p) if step_dt > 0.0 => (view.eye - p) / step_dt,
+            _ => a.vel,
+        };
+        prev_eye = Some(view.eye);
+        let to_cam = (view.eye - pos).normalize_or_zero();
+        let closing = (a.vel - cam_vel).dot(to_cam);
         audio::frame(&audio::AudioInput {
-            aircraft: &world.aircraft,
+            aircraft: a,
             events: &events,
             cockpit,
             cam_distance: view.eye.distance(pos),
-            closing_speed: 0.0,
-            paused: false,
+            closing_speed: if closing.is_finite() { closing.clamp(-400.0, 400.0) } else { 0.0 },
+            paused,
             dt,
         });
 
@@ -191,12 +324,22 @@ async fn main() {
             let img = get_screen_data();
             let path = format!("{}/shot_{:02}_{:.0}s.png", hooks.shot_dir, shot_i, hooks.shots[shot_i]);
             img.export_png(&path);
-            println!("saved {path}");
+            println!("saved {path}  ias {:.0} km/h  alt {:.0} m  agl {:.0}  nz {:.1}  pitch {:.1}  bank {:.1}  crashed {}", tl.ias * 3.6, a.pos.y, tl.radar_alt, tl.nz, tl.pitch, tl.bank, crashed);
             shot_i += 1;
         }
         if hooks.exit_after.is_some_and(|t| sim_time >= t) {
             break;
         }
         next_frame().await;
+    }
+}
+
+/// Where the aircraft is going: its velocity when moving, else its nose (level)
+fn flight_path(a: &skies_core::aircraft::Aircraft) -> Vec3 {
+    if a.tele.tas > 20.0 {
+        a.vel.normalize()
+    } else {
+        let f = a.forward();
+        Vec3::new(f.x, 0.0, f.z).normalize_or(Vec3::NEG_Z)
     }
 }

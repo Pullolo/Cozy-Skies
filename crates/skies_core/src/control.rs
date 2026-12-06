@@ -103,12 +103,17 @@ pub struct Limiter {
     pub active: f32,
     prev_alpha: f32,
     alpha_rate: f32,
+    /// Slow corrections of the stick limits for what the static model misses (pitch-rate
+    /// damping in a sustained turn, thrust): integrate the remaining alpha / G margin while
+    /// the limit holds the stick
+    corr_hi: f32,
+    corr_lo: f32,
     map: StaticMap,
 }
 
 impl Default for Limiter {
     fn default() -> Self {
-        Limiter { enabled: true, active: 0.0, prev_alpha: 0.0, alpha_rate: 0.0, map: StaticMap::default() }
+        Limiter { enabled: true, active: 0.0, prev_alpha: 0.0, alpha_rate: 0.0, corr_hi: 0.0, corr_lo: 0.0, map: StaticMap::default() }
     }
 }
 
@@ -116,6 +121,8 @@ impl Limiter {
     pub fn reset(&mut self) {
         self.active = 0.0;
         self.alpha_rate = 0.0;
+        self.corr_hi = 0.0;
+        self.corr_lo = 0.0;
     }
 
     /// Limit a pitch stick command (+ = nose up, including trim)
@@ -126,6 +133,8 @@ impl Limiter {
         self.alpha_rate += (rate - self.alpha_rate) * (1.0 - (-dt * 30.0).exp());
         if !self.enabled || t.on_ground || t.tas < 25.0 {
             self.active = 0.0;
+            self.corr_hi = 0.0;
+            self.corr_lo = 0.0;
             return stick;
         }
         let p = &a.params;
@@ -134,9 +143,26 @@ impl Limiter {
         let a_hi = self.map.alpha_for_load(a, p.limit_g, qbar).min(p.limit_alpha);
         let a_lo = self.map.alpha_for_load(a, p.limit_g_neg, qbar).max(-p.limit_alpha * 0.6);
         let lead = 0.18;
-        let s_hi = self.map.stick_for_alpha(a_hi) - lead * self.alpha_rate.max(0.0);
-        let s_lo = self.map.stick_for_alpha(a_lo) - lead * self.alpha_rate.min(0.0);
+        let s_hi0 = self.map.stick_for_alpha(a_hi) + self.corr_hi;
+        let s_lo0 = self.map.stick_for_alpha(a_lo) + self.corr_lo;
+        let s_hi = s_hi0 - lead * self.alpha_rate.max(0.0);
+        let s_lo = s_lo0 - lead * self.alpha_rate.min(0.0);
         let out = if s_lo < s_hi { stick.clamp(s_lo, s_hi) } else { stick };
+        // margins to the limits (rad of alpha; the G margin counts as alpha at ~1 deg per g)
+        let k_g = 1f32.to_radians();
+        let m_hi = (a_hi - t.alpha).min((p.limit_g - t.nz) * k_g);
+        let m_lo = (t.alpha - a_lo).min((t.nz - p.limit_g_neg) * k_g);
+        let decay = 1.0 - (-dt * 0.7).exp();
+        if stick >= s_hi0 - 0.02 && t.alpha > a_hi - 6f32.to_radians() {
+            self.corr_hi = (self.corr_hi + m_hi * 1.2 * dt).clamp(-0.15, 0.35);
+        } else {
+            self.corr_hi -= self.corr_hi * decay;
+        }
+        if stick <= s_lo0 + 0.02 && t.alpha < a_lo + 6f32.to_radians() {
+            self.corr_lo = (self.corr_lo - m_lo * 1.2 * dt).clamp(-0.35, 0.15);
+        } else {
+            self.corr_lo -= self.corr_lo * decay;
+        }
         let target = if (out - stick).abs() > 0.01 { 1.0 } else { 0.0 };
         self.active += (target - self.active) * (1.0 - (-dt * 6.0).exp());
         out
@@ -316,6 +342,76 @@ impl Instructor {
         if delta.abs() > 1e-4 {
             self.pitch_i = (self.pitch_i + delta * 0.5).clamp(-1.0, 1.0);
         }
+    }
+}
+
+/// Who moves the control surfaces
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlMode {
+    /// The instructor flies towards the player's aim direction
+    Instructor,
+    /// Stick and pedals go straight to the surfaces
+    Manual,
+}
+
+/// The player's flight controls for one physics step. In instructor mode the instructor flies
+/// towards the aim direction; stick input on the pitch or roll axis takes that axis over (the
+/// aim should then follow the flight path, see `overriding`), and the pedals add to the
+/// instructor's rudder. In manual mode the stick goes straight to the surfaces. The alpha / G
+/// limiter, if enabled, filters the pitch in both modes.
+#[derive(Clone, Debug)]
+pub struct FlightControl {
+    pub mode: ControlMode,
+    pub inst: Instructor,
+    pub lim: Limiter,
+    /// The stick is overriding the instructor (pitch or roll)
+    pub overriding: bool,
+}
+
+impl Default for FlightControl {
+    fn default() -> Self {
+        FlightControl { mode: ControlMode::Instructor, inst: Instructor::default(), lim: Limiter::default(), overriding: false }
+    }
+}
+
+impl FlightControl {
+    pub fn reset(&mut self, a: &Aircraft) {
+        self.inst.reset(a);
+        self.lim.reset();
+        self.overriding = false;
+    }
+
+    /// Controls for the next step from the player's `pilot` inputs (throttle, gear, brakes...
+    /// and stick / pedals) and the aim direction (world, unit; instructor mode only)
+    pub fn controls(&mut self, a: &Aircraft, pilot: &ControlInputs, aim: Vec3, dt: f32) -> ControlInputs {
+        let mut c = *pilot;
+        let instructor = self.mode == ControlMode::Instructor && a.crashed.is_none();
+        let mut pitch_override = false;
+        if instructor {
+            let pitch_i = self.inst.pitch_i;
+            self.inst.update(a, aim, &mut c, dt);
+            pitch_override = pilot.pitch.abs() > 0.02;
+            let roll_override = pilot.roll.abs() > 0.02;
+            if pitch_override {
+                c.pitch = pilot.pitch;
+                self.inst.pitch_i = pitch_i;
+            }
+            if roll_override {
+                c.roll = pilot.roll;
+            }
+            c.yaw = (c.yaw + pilot.yaw).clamp(-1.0, 1.0);
+            c.nose_steer = (c.nose_steer + pilot.nose_steer).clamp(-1.0, 1.0);
+            self.overriding = pitch_override || roll_override;
+        } else {
+            self.overriding = false;
+        }
+        let want = c.pitch + c.pitch_trim;
+        let got = self.lim.apply(a, want, dt);
+        if instructor && !pitch_override {
+            self.inst.limited(got - want);
+        }
+        c.pitch = got - c.pitch_trim;
+        c
     }
 }
 

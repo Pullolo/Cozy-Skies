@@ -97,6 +97,21 @@ impl World {
         self.acc / DT
     }
 
+    /// Like `update`, but asks `controls` for the inputs before every physics step (the
+    /// instructor and the limiter run at the physics rate)
+    pub fn update_with(&mut self, frame_dt: f32, mut controls: impl FnMut(&Aircraft, f32) -> ControlInputs) -> f32 {
+        self.acc += frame_dt.clamp(0.0, MAX_FRAME);
+        let mut n = 0;
+        while self.acc >= DT {
+            let c = controls(&self.aircraft, DT);
+            self.step(&c);
+            self.acc -= DT;
+            n += 1;
+        }
+        self.last_steps = n;
+        self.acc / DT
+    }
+
     /// Interpolated pose for rendering
     pub fn render_pose(&self, alpha: f32) -> (Vec3, Quat) {
         let a = alpha.clamp(0.0, 1.0);
