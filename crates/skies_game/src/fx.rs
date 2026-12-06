@@ -245,7 +245,7 @@ impl Fx {
         // vapour: wingtip trails at high load factor, puffs over the wing at high alpha
         let t = &a.tele;
         let humid = smoothstep(60.0, 120.0, t.tas) * (1.0 - smoothstep(9000.0, 13000.0, a.pos.y));
-        let tip_strength = smoothstep(4.5, 7.5, t.nz.abs()) * humid;
+        let tip_strength = smoothstep(3.5, 6.5, t.nz.abs()) * humid;
         for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let tip = a.pos + a.rot * Vec3::new(side * 5.3, -0.05, 1.9);
             let tr = &mut self.trails[i];
@@ -349,12 +349,12 @@ impl Fx {
                 if dir.length_squared() < 1e-4 {
                     continue;
                 }
-                let w0 = 0.12 + p0.age * 0.9;
-                let w1 = 0.12 + p1.age * 0.9;
+                let w0 = 0.22 + p0.age * 1.8;
+                let w1 = 0.22 + p1.age * 1.8;
                 let s0 = dir.cross(eye - p0.pos).normalize_or(Vec3::Y);
                 let s1 = dir.cross(eye - p1.pos).normalize_or(Vec3::Y);
-                let a0 = p0.strength * 0.5 * (1.0 - p0.age / TRAIL_LIFE).powi(2);
-                let a1 = p1.strength * 0.5 * (1.0 - p1.age / TRAIL_LIFE).powi(2);
+                let a0 = p0.strength * 0.8 * (1.0 - p0.age / TRAIL_LIFE).powi(2);
+                let a1 = p1.strength * 0.8 * (1.0 - p1.age / TRAIL_LIFE).powi(2);
                 let c0 = [240, 243, 250, (a0 * 255.0) as u8];
                 let c1 = [240, 243, 250, (a1 * 255.0) as u8];
                 let e0 = [240, 243, 250, 0];
