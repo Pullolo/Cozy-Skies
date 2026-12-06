@@ -55,6 +55,9 @@ pub struct SurfaceDef {
     pub downwash: bool,
     /// Effective dynamic-pressure ratio at the surface (tail behind the wing ~0.9)
     pub eta: f32,
+    /// Aft shift of the centre of pressure when the flow is fully separated (m, along the
+    /// chord): the stalled wing's lift moves back towards mid-chord, so the nose drops
+    pub cp_shift: f32,
 }
 
 /// Landing gear leg: a spring-damper strut along the body -Y axis ending in a wheel.
@@ -176,7 +179,9 @@ pub struct AircraftParams {
     pub ab_ramp: f32,
     /// Thrust lapse with density: (rho/rho0)^exp
     pub thrust_density_exp: f32,
-    /// Ram effect: thrust * (1 + k * Mach)
+    /// Installed thrust vs Mach: thrust * (1 - dip * M + ram * M^2) (a slight dip at low
+    /// speed from ram drag, then the ram rise)
+    pub thrust_ram_dip: f32,
     pub thrust_ram: f32,
     // ------------------------------------------------------------------ landing gear
     pub gear: Vec<GearDef>,
@@ -216,18 +221,26 @@ fn wing_normal(side: f32, dih: f32) -> Vec3 {
 }
 
 impl Default for AircraftParams {
+    /// A single-engine stealth multirole fighter in the F-35A class (geometry at real scale:
+    /// 15.7 m long, 10.7 m span, 42.7 m^2 wing, twin canted fins), flown light (14 t: little
+    /// fuel, nothing in the bays) so the brief's performance targets hold: T/W ~1.1 with
+    /// afterburner, lift-off 260-300 km/h, clean 1 G stall ~220 km/h.
+    ///
+    /// Layout (body frame, CG at the origin): nose tip z = -9.1, wing root leading edge
+    /// z = -1.8 at x = 1.25 (root chord 5.5 m), tip x = 5.35 (chord 1.6 m, LE z = +0.97),
+    /// stabilator root LE z = +3.4 (x = 1.1, chord 2.6), tip x = 3.45, nozzle exit z = +6.3.
     fn default() -> Self {
         let wing = |name, side: f32, x: f32, z: f32, area: f32, incidence: f32| SurfaceDef {
             name,
             pos: Vec3::new(side * x, 0.0, z),
-            normal: wing_normal(side, deg(3.0)),
+            normal: wing_normal(side, deg(-1.0)),
             area,
-            aspect: 3.2,
+            aspect: 2.7,
             oswald: 0.82,
             cl_alpha: 4.0,
             alpha_lin: deg(17.0),
             alpha_crit: deg(24.0),
-            cl_max: 1.6,
+            cl_max: 1.65,
             alpha_post: deg(40.0),
             cl_flat: 0.95,
             cd0: 0.0065,
@@ -236,18 +249,19 @@ impl Default for AircraftParams {
             control: Control::Flaperon { side },
             downwash: false,
             eta: 1.0,
+            cp_shift: 0.55,
         };
         let stab = |name, side: f32| SurfaceDef {
             name,
-            pos: Vec3::new(side * 1.8, -0.05, 4.9),
+            pos: Vec3::new(side * 2.1, 0.0, 4.72),
             normal: Vec3::Y,
-            area: 2.96,
-            aspect: 2.1,
+            area: 4.23,
+            aspect: 2.5,
             oswald: 0.8,
-            cl_alpha: 2.7,
-            alpha_lin: deg(16.0),
-            alpha_crit: deg(22.0),
-            cl_max: 1.0,
+            cl_alpha: 2.9,
+            alpha_lin: deg(17.0),
+            alpha_crit: deg(24.0),
+            cl_max: 1.1,
             alpha_post: deg(38.0),
             cl_flat: 0.9,
             cd0: 0.007,
@@ -256,22 +270,17 @@ impl Default for AircraftParams {
             control: Control::Stabilator { side },
             downwash: true,
             eta: 0.9,
+            cp_shift: 0.3,
         };
-        let surfaces = vec![
-            wing("wing_l_in", -1.0, 1.7, -0.60, 8.5, 0.0),
-            wing("wing_r_in", 1.0, 1.7, -0.60, 8.5, 0.0),
-            // outer panels: slight washout so the root stalls first (gentler stall)
-            wing("wing_l_out", -1.0, 3.6, 0.57, 5.45, deg(-1.5)),
-            wing("wing_r_out", 1.0, 3.6, 0.57, 5.45, deg(-1.5)),
-            stab("stab_l", -1.0),
-            stab("stab_r", 1.0),
+        // twin fins canted 25 deg outwards; the lift normal points to +X on both
+        let fin = |name, side: f32| {
+            let cant = deg(25.0);
             SurfaceDef {
-                name: "fin",
-                pos: Vec3::new(0.0, 1.9, 4.6),
-                // lift along +X: positive "alpha" = air coming from the left
-                normal: Vec3::X,
-                area: 5.1,
-                aspect: 1.3,
+                name,
+                pos: Vec3::new(side * (1.35 + 1.0 * cant.sin()), 0.75 + 1.0 * cant.cos(), 4.5),
+                normal: Vec3::new(cant.cos(), -side * cant.sin(), 0.0),
+                area: 2.6,
+                aspect: 1.4,
                 oswald: 0.75,
                 cl_alpha: 2.4,
                 alpha_lin: deg(18.0),
@@ -285,67 +294,80 @@ impl Default for AircraftParams {
                 control: Control::Rudder,
                 downwash: false,
                 eta: 0.95,
-            },
-            // fuselage + leading-edge extensions: some body lift ahead of the CG (destabilising,
-            // like the real thing) that keeps working to high alpha
+                cp_shift: 0.25,
+            }
+        };
+        let surfaces = vec![
+            wing("wing_l_in", -1.0, 2.2, -0.01, 9.28, 0.0),
+            wing("wing_r_in", 1.0, 2.2, -0.01, 9.28, 0.0),
+            // outer panels: slight washout so the root stalls first (gentler stall)
+            wing("wing_l_out", -1.0, 4.2, 0.865, 5.28, deg(-1.5)),
+            wing("wing_r_out", 1.0, 4.2, 0.865, 5.28, deg(-1.5)),
+            stab("stab_l", -1.0),
+            stab("stab_r", 1.0),
+            fin("fin_l", -1.0),
+            fin("fin_r", 1.0),
+            // lifting body: wing carry-through, chines and the wide forebody. Lift ahead of
+            // the CG (destabilising, like the real thing) that keeps working to high alpha
             SurfaceDef {
                 name: "body",
-                pos: Vec3::new(0.0, 0.0, -2.0),
+                pos: Vec3::new(0.0, 0.0, -1.5),
                 normal: Vec3::Y,
-                area: 6.0,
-                aspect: 1.0,
+                area: 14.0,
+                aspect: 1.2,
                 oswald: 0.6,
-                cl_alpha: 0.8,
-                alpha_lin: deg(30.0),
-                alpha_crit: deg(40.0),
-                cl_max: 0.55,
+                cl_alpha: 2.0,
+                alpha_lin: deg(26.0),
+                alpha_crit: deg(36.0),
+                cl_max: 1.2,
                 alpha_post: deg(55.0),
-                cl_flat: 0.5,
+                cl_flat: 0.55,
                 cd0: 0.0,
                 cd_flat: 1.0,
                 incidence: 0.0,
                 control: Control::None,
                 downwash: false,
                 eta: 1.0,
+                cp_shift: 0.0,
             },
         ];
         let main = |name, side: f32| GearDef {
             name,
-            attach: Vec3::new(side * 1.18, -0.55, 0.8),
+            attach: Vec3::new(side * 1.6, -0.5, 0.55),
             length: 1.05,
             travel: 0.30,
-            wheel_radius: 0.36,
-            wheel_width: 0.22,
-            spring: 330_000.0,
+            wheel_radius: 0.38,
+            wheel_width: 0.24,
+            spring: 390_000.0,
             progressive: 3.0,
-            damp_bump: 38_000.0,
-            damp_rebound: 52_000.0,
+            damp_bump: 44_000.0,
+            damp_rebound: 60_000.0,
             steerable: false,
             brakes: true,
         };
         AircraftParams {
-            name: "Kestrel",
-            mass: 12_000.0,
-            inertia: Vec3::new(75_674.0, 85_552.0, 12_875.0),
-            wingspan: 9.96,
-            length: 15.0,
-            wing_area: 27.9,
-            mac: 3.2,
-            eye: Vec3::new(0.0, 1.05, -4.6),
-            nozzle: Vec3::new(0.0, 0.05, 7.1),
-            nozzle_radius: 0.55,
+            name: "Lightning-class",
+            mass: 14_000.0,
+            inertia: Vec3::new(97_000.0, 112_000.0, 21_000.0),
+            wingspan: 10.7,
+            length: 15.7,
+            wing_area: 42.7,
+            mac: 4.6,
+            eye: Vec3::new(0.0, 1.05, -5.0),
+            nozzle: Vec3::new(0.0, 0.0, 6.3),
+            nozzle_radius: 0.6,
             surfaces,
-            fuselage_drag_area: 0.30,
-            fuselage_side_area: 6.0,
-            fuselage_side_pos: Vec3::new(0.0, 0.1, -2.0),
-            wave_drag_area: 0.85,
+            fuselage_drag_area: 0.45,
+            fuselage_side_area: 7.0,
+            fuselage_side_pos: Vec3::new(0.0, 0.1, -2.5),
+            wave_drag_area: 1.6,
             mach_crit: 0.86,
             mach_peak: 1.08,
             downwash_gradient: 0.35,
-            extra_damping: Vec3::new(30.0, 25.0, 8.0),
-            gear_drag_area: 0.45,
-            flap_drag_area: 0.35,
-            airbrake_drag_area: 1.6,
+            extra_damping: Vec3::new(40.0, 32.0, 10.0),
+            gear_drag_area: 0.5,
+            flap_drag_area: 0.45,
+            airbrake_drag_area: 1.8,
             aileron_tau: 0.16,
             flap_tau: 0.32,
             rudder_tau: 0.42,
@@ -364,8 +386,8 @@ impl Default for AircraftParams {
             nws_max: deg(32.0),
             nws_high: deg(6.0),
             nws_fade_speed: 40.0,
-            thrust_dry: 76_000.0,
-            thrust_ab: 129_500.0,
+            thrust_dry: 95_000.0,
+            thrust_ab: 152_000.0,
             idle_spool: 0.62,
             idle_thrust: 0.045,
             spool_up_slow: 1.6,
@@ -374,19 +396,20 @@ impl Default for AircraftParams {
             ab_delay: 0.35,
             ab_ramp: 0.9,
             thrust_density_exp: 0.75,
-            thrust_ram: 0.18,
+            thrust_ram_dip: 0.3,
+            thrust_ram: 0.5,
             gear: vec![
                 GearDef {
                     name: "nose",
-                    attach: Vec3::new(0.0, -0.70, -4.2),
-                    length: 0.92,
+                    attach: Vec3::new(0.0, -0.65, -5.4),
+                    length: 0.99,
                     travel: 0.28,
-                    wheel_radius: 0.28,
-                    wheel_width: 0.16,
-                    spring: 140_000.0,
+                    wheel_radius: 0.30,
+                    wheel_width: 0.17,
+                    spring: 150_000.0,
                     progressive: 3.0,
-                    damp_bump: 16_000.0,
-                    damp_rebound: 24_000.0,
+                    damp_bump: 17_000.0,
+                    damp_rebound: 26_000.0,
                     steerable: true,
                     brakes: false,
                 },
@@ -399,17 +422,20 @@ impl Default for AircraftParams {
             tyre_cornering: 9.0,
             gear_crash_sink: 4.2,
             hull: vec![
-                HullPoint { pos: Vec3::new(0.0, 0.10, -8.0), scrape_ok: false },
-                HullPoint { pos: Vec3::new(0.0, -1.05, -3.0), scrape_ok: false },
-                HullPoint { pos: Vec3::new(0.0, -0.95, 0.5), scrape_ok: false },
-                HullPoint { pos: Vec3::new(0.7, -0.95, 4.3), scrape_ok: true },
-                HullPoint { pos: Vec3::new(-0.7, -0.95, 4.3), scrape_ok: true },
-                HullPoint { pos: Vec3::new(0.0, -0.45, 7.1), scrape_ok: true },
-                HullPoint { pos: Vec3::new(4.98, 0.0, 2.2), scrape_ok: false },
-                HullPoint { pos: Vec3::new(-4.98, 0.0, 2.2), scrape_ok: false },
-                HullPoint { pos: Vec3::new(2.8, -0.1, 6.0), scrape_ok: false },
-                HullPoint { pos: Vec3::new(-2.8, -0.1, 6.0), scrape_ok: false },
-                HullPoint { pos: Vec3::new(0.0, 3.1, 6.6), scrape_ok: false },
+                // nose tip, belly, aft belly / tail-boom bottoms, nozzle lip
+                HullPoint { pos: Vec3::new(0.0, 0.0, -9.0), scrape_ok: false },
+                HullPoint { pos: Vec3::new(0.0, -0.85, -3.5), scrape_ok: false },
+                HullPoint { pos: Vec3::new(0.0, -0.85, 0.5), scrape_ok: false },
+                HullPoint { pos: Vec3::new(0.9, -0.8, 4.5), scrape_ok: true },
+                HullPoint { pos: Vec3::new(-0.9, -0.8, 4.5), scrape_ok: true },
+                HullPoint { pos: Vec3::new(0.0, -0.55, 6.3), scrape_ok: true },
+                // wing tips, stabilator tips, fin tips
+                HullPoint { pos: Vec3::new(5.35, -0.07, 1.8), scrape_ok: false },
+                HullPoint { pos: Vec3::new(-5.35, -0.07, 1.8), scrape_ok: false },
+                HullPoint { pos: Vec3::new(3.45, 0.0, 5.9), scrape_ok: false },
+                HullPoint { pos: Vec3::new(-3.45, 0.0, 5.9), scrape_ok: false },
+                HullPoint { pos: Vec3::new(2.32, 2.83, 5.4), scrape_ok: false },
+                HullPoint { pos: Vec3::new(-2.32, 2.83, 5.4), scrape_ok: false },
             ],
             hull_scrape_sink: 2.5,
             g_grey_onset: 7.5,
@@ -423,6 +449,26 @@ impl Default for AircraftParams {
 }
 
 impl AircraftParams {
+    /// Longitudinal neutral point (body Z, + = aft of the CG) from the linear lift slopes of
+    /// the horizontal surfaces, including the downwash at the tail. Positive = statically
+    /// stable; static margin = neutral_point / mac.
+    pub fn neutral_point(&self) -> f32 {
+        let mut slope = 0.0;
+        let mut moment = 0.0;
+        for d in &self.surfaces {
+            if d.normal.y.abs() < 0.5 {
+                continue;
+            }
+            let mut a = d.cl_alpha * d.area * d.eta * d.normal.y;
+            if d.downwash {
+                a *= 1.0 - self.downwash_gradient;
+            }
+            slope += a;
+            moment += a * d.pos.z;
+        }
+        moment / slope
+    }
+
     /// Height of the CG above the ground when standing on fully extended gear (m)
     pub fn ground_height_extended(&self) -> f32 {
         self.gear.iter().map(|g| -(g.attach.y - g.length - g.wheel_radius)).fold(0.0, f32::max)

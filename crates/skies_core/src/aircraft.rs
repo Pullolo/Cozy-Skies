@@ -419,7 +419,8 @@ impl Aircraft {
                 }
             }
             f_body += sf.force;
-            t_body += d.pos.cross(sf.force);
+            let cp = d.pos + Vec3::Z * (d.cp_shift * sf.coeffs.separation);
+            t_body += cp.cross(sf.force);
             self.surface_forces[i] = sf;
         }
         // fuselage drag (parasite + gear + flaps + airbrake + transonic wave drag)

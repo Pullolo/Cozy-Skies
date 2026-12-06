@@ -50,7 +50,8 @@ impl Engine {
             self.ab = (self.ab - dt / 0.35).max(0.0);
         }
         let density = (rho / RHO0).powf(p.thrust_density_exp);
-        let ram = 1.0 + p.thrust_ram * mach.max(0.0);
+        let m = mach.max(0.0);
+        let ram = 1.0 - p.thrust_ram_dip * m + p.thrust_ram * m * m;
         let dry = p.thrust_dry * self.dry_fraction(p);
         let wet = (p.thrust_ab - p.thrust_dry) * self.ab;
         self.thrust = (dry + wet) * density * ram;

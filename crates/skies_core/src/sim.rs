@@ -51,6 +51,9 @@ impl World {
                 let (p, h) = af.takeoff_spot(end);
                 let mut a = Aircraft::on_ground(params, p, h);
                 a.controls.wheel_brake = 1.0;
+                // take-off flaps set
+                a.controls.flaps = 1;
+                a.surfaces.flap = a.params.flap_detents[1];
                 a
             }
             Spawn::Air { dist, height, speed } => {

@@ -64,6 +64,23 @@ impl Terrain {
         t
     }
 
+    /// Perfectly flat ground at `elevation` everywhere and no lake (flight-lab scenarios that
+    /// must not hit mountains)
+    pub fn flat(elevation: f32) -> Terrain {
+        let n = 3;
+        Terrain {
+            origin: Vec2::splat(-HALF),
+            cell: HALF,
+            n,
+            heights: vec![elevation; n * n],
+            water_level: elevation - 1000.0,
+            airfield: Airfield::new(),
+            lake_center: Vec2::new(1e7, 1e7),
+            lake_radius: Vec2::ONE,
+            seed: 0,
+        }
+    }
+
     /// 0..1 how deep inside the lake ellipse a point is (0 = shore line or outside)
     pub fn lake_factor(&self, x: f32, z: f32) -> f32 {
         let d = (Vec2::new(x, z) - self.lake_center) / self.lake_radius;
