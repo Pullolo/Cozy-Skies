@@ -332,6 +332,7 @@ async fn main() {
         }
         next_frame().await;
     }
+    audio::shutdown();
 }
 
 /// Where the aircraft is going: its velocity when moving, else its nose (level)
