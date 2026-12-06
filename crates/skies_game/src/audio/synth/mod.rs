@@ -264,14 +264,18 @@ pub struct Synth {
     ext_fc: f32,
     grey_svf: [Svf; 2],
     master_gain: Smooth,
-    dc: [DcBlock; 2],
-    dc_r: f32,
+    /// Master high-pass: sub-sonic rumble only eats limiter headroom
+    hp: [Svf; 2],
+    hp_c: SvfCoef,
     lim_env: f32,
     bus: Bus,
     pub out_l: [f32; BLOCK],
     pub out_r: [f32; BLOCK],
     /// Peak of the master bus before the limiter (diagnostics / tests)
     pub pre_peak: f32,
+    /// Samples rendered and samples with the limiter pulling more than 1 dB (diagnostics)
+    pub samples: u64,
+    pub limited: u64,
     /// Which layers render (`L_*` bits)
     pub layers: u32,
 }
@@ -303,13 +307,15 @@ impl Synth {
             ext_fc: 16000.0,
             grey_svf: [Svf::default(); 2],
             master_gain: Smooth { v: 1.0 },
-            dc: [DcBlock::default(); 2],
-            dc_r: dc_coef(10.0, sr),
+            hp: [Svf::default(); 2],
+            hp_c: SvfCoef::new(28.0, 0.7, sr),
             lim_env: 0.0,
             bus: Bus::new(),
             out_l: [0.0; BLOCK],
             out_r: [0.0; BLOCK],
             pre_peak: 0.0,
+            samples: 0,
+            limited: 0,
             layers: L_ALL,
         }
     }
@@ -433,12 +439,12 @@ impl Synth {
                 r = self.grey_svf[1].lp(r, &grey_c);
             }
             let mg = self.master_gain.step(master_t, gain_a) * self.fade;
-            l = self.dc[0].process(l * mg, self.dc_r);
-            r = self.dc[1].process(r * mg, self.dc_r);
+            l = self.hp[0].hp(l * mg, &self.hp_c);
+            r = self.hp[1].hp(r * mg, &self.hp_c);
             if !(l.is_finite() && r.is_finite()) {
                 l = 0.0;
                 r = 0.0;
-                self.dc = [DcBlock::default(); 2];
+                self.hp = [Svf::default(); 2];
             }
             let pk = l.abs().max(r.abs());
             peak = peak.max(pk);
@@ -446,11 +452,13 @@ impl Synth {
             let c = if pk > self.lim_env { att } else { rel };
             self.lim_env += (pk - self.lim_env) * c;
             let lg = if self.lim_env > 0.8 { 0.8 / self.lim_env } else { 1.0 };
+            self.limited += (lg < 0.89) as u64;
             // ... then a soft clipper that never exceeds 0.99
             self.out_l[i] = soft_clip(l * lg);
             self.out_r[i] = soft_clip(r * lg);
         }
         self.pre_peak = peak;
+        self.samples += n as u64;
         self.lim_env = flush(self.lim_env);
         self.fade = flush(self.fade);
     }

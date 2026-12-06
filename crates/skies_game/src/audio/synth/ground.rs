@@ -137,7 +137,7 @@ impl GroundVoice {
         let rumble_c = SvfCoef::new((55.0 + 40.0 * sp + 30.0 * rough) * dop, 0.7, sr);
         let swish_c = SvfCoef::new(3000.0 * dop, 0.5, sr);
         let g_hum_t = roll * ld.sqrt() * paved * 0.16 * sp.powf(0.7) * mix.gain(1.0, 0.7);
-        let g_rumble_t = roll * ld.sqrt() * (0.10 + 0.25 * sp) * (1.0 + 1.6 * rough) * mix.gain(1.0, 1.1);
+        let g_rumble_t = roll * ld.sqrt() * (0.06 + 0.16 * sp) * (1.0 + 1.0 * rough) * mix.gain(1.0, 1.1);
         let g_swish_t = roll * rough * 0.05 * sp.sqrt() * mix.gain(1.0, 0.25);
         let g_thump_t = roll * ld.sqrt() * mix.gain(0.9, 1.3);
         // slab joints (paved): nose wheel, then the mains a wheelbase later

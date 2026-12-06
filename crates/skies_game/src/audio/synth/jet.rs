@@ -69,6 +69,7 @@ pub struct JetVoice {
     crk_res: [Svf; 3],
     crk_sel: usize,
     crk_pan: (f32, f32),
+    crk_hp: OnePole,
     // per-sample gains
     g_fan: Smooth,
     g_comp: Smooth,
@@ -133,6 +134,7 @@ impl JetVoice {
             crk_res: [Svf::default(); 3],
             crk_sel: 0,
             crk_pan: (1.0, 1.0),
+            crk_hp: OnePole::default(),
             g_fan: Smooth::default(),
             g_comp: Smooth::default(),
             g_buzz: Smooth::default(),
@@ -204,18 +206,22 @@ impl JetVoice {
         let ab_lo_c = SvfCoef::new((105.0 + 55.0 * ab) * dop, 0.6, sr);
         let ab_mid_c = SvfCoef::new(340.0 * dop, 0.55, sr);
         let crk_c = [SvfCoef::new(950.0 * dop, 4.0, sr), SvfCoef::new(1750.0 * dop, 5.0, sr), SvfCoef::new(3100.0 * dop, 4.0, sr)];
-        let crk_rate = ab * (22.0 + 50.0 * thrust) / sr;
-        let crk_dec = decay_coef(0.0007, sr);
+        let hot = smoothstep(0.85, 1.0, thrust);
+        let crk_rate = (ab * (30.0 + 45.0 * thrust) + 12.0 * hot) / sr;
+        // shocklets: a sharp positive spike (~0.2 ms) whose high-pass leaves a small
+        // negative tail, plus some resonant body
+        let crk_dec = decay_coef(0.0003, sr);
+        let crk_hp_a = onepole_coef(700.0, sr);
         let leak_c = SvfCoef::new(3200.0, 0.5, sr);
 
         // levels (exterior ones go through the listener mix)
-        let g_wmix_t = mix.gain(1.0, 0.28);
+        let g_wmix_t = mix.gain(1.0, 0.35);
         let g_fan_t = run * (0.042 + 0.022 * pw) * (1.0 + 0.4 * self.accel) * front;
         let g_comp_t = run * 0.017 * (1.0 + 0.6 * self.accel) * front;
         let g_buzz_t = run * 0.035 * smoothstep(0.55, 0.95, n1) * front;
-        let g_roar_t = run * (0.03 + 0.36 * thrust.powf(0.75)) * rear * mix.gain(1.0, 0.5);
-        let g_ab_t = run * 0.8 * ab.powf(0.8) * rear * mix.gain(1.0, 0.55);
-        let g_crk_t = run * 0.5 * ab * (1.0 - 0.4 * asp.max(0.0)) * mix.gain(1.0, 0.3);
+        let g_roar_t = run * (0.025 + 0.29 * thrust.powf(0.75)) * rear * mix.gain(1.0, 0.7);
+        let g_ab_t = run * 0.5 * ab.powf(0.8) * rear * mix.gain(1.0, 0.7);
+        let g_crk_t = run * 0.9 * (ab + 0.35 * hot).min(1.0) * (1.0 - 0.4 * asp.max(0.0)) * mix.gain(1.0, 0.3);
         // a little whine leaks into the cockpit through the intake ducts (dry bus)
         let g_leak_t = mix.ck * 0.12;
         let rev_send = 0.03 * (1.0 - mix.ck);
@@ -282,10 +288,10 @@ impl JetVoice {
             for (ch, out) in side.iter_mut().enumerate() {
                 let pk = self.pink[ch].next(self.rng.bi());
                 let r = &mut self.roar[ch];
-                let roar = r[0].bp(pk, &roar_c[0]) * m0 + r[1].bp(pk, &roar_c[1]) * 0.75 * m1 + r[2].bp(pk, &roar_c[2]) * roar_hi * m2;
+                let roar = r[0].bp(pk, &roar_c[0]) * m0 + r[1].bp(pk, &roar_c[1]) * 0.9 * m1 + r[2].bp(pk, &roar_c[2]) * roar_hi * m2;
                 let lo = self.ab_lo[ch][0].lp(pk, &ab_lo_c);
                 let lo = self.ab_lo[ch][1].lp(lo, &ab_lo_c);
-                let abr = lo * 2.0 * flick + self.ab_mid[ch].bp(pk, &ab_mid_c) * 0.7 * (0.8 + 0.2 * flick);
+                let abr = lo * 1.6 * flick + self.ab_mid[ch].bp(pk, &ab_mid_c) * 1.3 * (0.75 + 0.25 * flick);
                 *out = roar * g_roar + abr * g_ab;
             }
 
@@ -300,13 +306,14 @@ impl JetVoice {
             }
             let mut crk = 0.0;
             if self.crk_env > 1e-4 || g_crk > 1e-5 {
-                let exc = self.crk_env * self.crk_amp * (0.55 + 0.45 * self.rng.bi());
+                let exc = self.crk_env * self.crk_amp;
                 self.crk_env = flush(self.crk_env * crk_dec);
+                let snap = exc - self.crk_hp.lp(exc, crk_hp_a);
                 for (j, res) in self.crk_res.iter_mut().enumerate() {
                     let input = if j == self.crk_sel { exc } else { 0.0 };
                     crk += res.process(input, &crk_c[j]).bp;
                 }
-                crk = (crk * 0.22 + exc * 0.25) * g_crk;
+                crk = (snap * 2.0 + crk * 0.2) * g_crk;
             }
 
             let lk = self.leak.bp(whine, &leak_c) * g_leak;

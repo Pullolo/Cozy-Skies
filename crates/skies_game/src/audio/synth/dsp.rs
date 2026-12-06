@@ -129,27 +129,6 @@ pub fn onepole_coef(fc: f32, sr: f32) -> f32 {
     1.0 - (-TAU * fc.max(1.0) / sr).exp()
 }
 
-/// DC blocker (leaky differentiator)
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DcBlock {
-    x1: f32,
-    y1: f32,
-}
-
-impl DcBlock {
-    #[inline]
-    pub fn process(&mut self, x: f32, r: f32) -> f32 {
-        let y = x - self.x1 + r * self.y1;
-        self.x1 = x;
-        self.y1 = y;
-        y
-    }
-}
-
-pub fn dc_coef(fc: f32, sr: f32) -> f32 {
-    (-TAU * fc / sr).exp()
-}
-
 /// Coefficients for a TPT state-variable filter (Simper)
 #[derive(Clone, Copy, Debug)]
 pub struct SvfCoef {

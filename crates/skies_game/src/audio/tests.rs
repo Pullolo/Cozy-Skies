@@ -397,7 +397,8 @@ fn stall_warning_beeps_and_pause_fades() {
 fn listener_changes_do_not_click() {
     // camera cuts, pause, warnings switching and parameter jumps on a steady (dry) engine
     let mut s = synth(L_JET | L_AIR | L_WARN);
-    let base = JetParams { tas: 200.0, wind: 0.8, airborne: 1.0, gear: 0.0, ..mil_power() };
+    // (below full thrust: the crackle's shocklets are deliberate clicks)
+    let base = JetParams { tas: 200.0, wind: 0.8, airborne: 1.0, gear: 0.0, thrust: 0.8, ..mil_power() };
     let mut x = Vec::new();
     let steps: [JetParams; 10] = [
         base,
@@ -533,6 +534,12 @@ fn script(t: f32) -> Script {
 /// Scripted flight driving the real bridge + synth (game data path). Returns the WAV
 /// samples and labelled markers.
 fn render_script(cockpit: bool) -> (Vec<f32>, Vec<(f32, &'static str)>) {
+    let (out, marks, _) = render_script_stats(cockpit);
+    (out, marks)
+}
+
+/// Same, plus the fraction of samples where the master limiter pulled more than 1 dB
+fn render_script_stats(cockpit: bool) -> (Vec<f32>, Vec<(f32, &'static str)>, f32) {
     let params = AircraftParams::default();
     let mut a = Aircraft::on_ground(params.clone(), Vec3::ZERO, 90.0);
     let mut bridge = Bridge::new();
@@ -672,7 +679,8 @@ fn render_script(cockpit: bool) -> (Vec<f32>, Vec<(f32, &'static str)>) {
         t += dt;
     }
     marks.sort_by(|a, b| a.0.total_cmp(&b.0));
-    (out, marks)
+    let limited = synth.limited as f32 / synth.samples.max(1) as f32;
+    (out, marks, limited)
 }
 
 fn write_wav(path: &std::path::Path, data: &[f32]) {
@@ -706,10 +714,60 @@ fn render_timeline() {
     let dir = std::path::PathBuf::from(std::env::var("SKIES_AUDIO_OUT").unwrap_or_else(|_| "target/audio".into()));
     std::fs::create_dir_all(&dir).expect("output dir");
     for (name, cockpit) in [("outside", false), ("cockpit", true)] {
-        let (out, markers) = render_script(cockpit);
+        let (out, markers, limited) = render_script_stats(cockpit);
         write_wav(&dir.join(format!("timeline_{name}.wav")), &out);
         let txt: String = markers.iter().map(|(t, l)| format!("{t:.2}\t{l}\n")).collect();
         std::fs::write(dir.join(format!("timeline_{name}.txt")), txt).expect("markers");
-        println!("wrote {}/timeline_{name}.wav ({:.1} s, peak {:.3})", dir.display(), out.len() as f32 / 2.0 / SR, peak(&out));
+        println!("wrote {}/timeline_{name}.wav ({:.1} s, peak {:.3}, limiter >1 dB {:.1} % of the time)", dir.display(), out.len() as f32 / 2.0 / SR, peak(&out), limited * 100.0);
     }
+}
+
+/// Kurtosis of the 2-8 kHz band of `x` (3 = Gaussian noise; impulsive crackle is higher)
+fn hf_kurtosis(x: &[f32]) -> f32 {
+    let n = 1 << 16;
+    let mut re: Vec<f32> = x[..n].to_vec();
+    let mut im = vec![0.0f32; n];
+    fft(&mut re, &mut im);
+    let bin = SR / n as f32;
+    for k in 0..n {
+        let f = (if k <= n / 2 { k } else { n - k }) as f32 * bin;
+        if !(2000.0..8000.0).contains(&f) {
+            re[k] = 0.0;
+            im[k] = 0.0;
+        }
+    }
+    // inverse via conj-fft-conj
+    for v in im.iter_mut() {
+        *v = -*v;
+    }
+    fft(&mut re, &mut im);
+    let y: Vec<f32> = re.iter().map(|v| v / n as f32).collect();
+    let m2 = y.iter().map(|v| v * v).sum::<f32>() / n as f32;
+    let m4 = y.iter().map(|v| v * v * v * v).sum::<f32>() / n as f32;
+    m4 / (m2 * m2)
+}
+
+/// Skewness of the waveform's slope: crackle is steep positive shocklets (rise fast, decay
+/// slowly), which is what the ear picks out of the roar; Gaussian noise gives 0
+fn slope_skewness(x: &[f32]) -> f32 {
+    let d: Vec<f32> = x.windows(2).map(|w| w[1] - w[0]).collect();
+    let n = d.len() as f32;
+    let m = d.iter().sum::<f32>() / n;
+    let m2 = d.iter().map(|v| (v - m).powi(2)).sum::<f32>() / n;
+    let m3 = d.iter().map(|v| (v - m).powi(3)).sum::<f32>() / n;
+    m3 / m2.powf(1.5)
+}
+
+#[test]
+fn afterburner_crackles() {
+    let mut k = [0.0; 2];
+    let mut sk = [0.0; 2];
+    for (i, ab) in [0.0, 1.0].into_iter().enumerate() {
+        let mut s = synth(L_JET);
+        let (l, _) = run(&mut s, &JetParams { ab, thrust: 0.8, ..mil_power() }, 2.0);
+        k[i] = hf_kurtosis(&l[SR as usize / 2..]);
+        sk[i] = slope_skewness(&l[SR as usize / 2..]);
+    }
+    assert!(k[1] > 3.5 && k[1] > k[0] * 1.4, "crackle should make the highs impulsive: kurtosis dry {:.2} AB {:.2}", k[0], k[1]);
+    assert!(sk[1] > 1.0 && sk[0].abs() < 0.5, "slope skewness dry {:.2} AB {:.2}", sk[0], sk[1]);
 }

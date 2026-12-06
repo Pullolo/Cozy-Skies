@@ -97,7 +97,7 @@ impl AirVoice {
         let g_wind_dry_t = level * mix.ck * 2.4;
         let g_hiss_t = mix.ck * w.powf(0.9) * 0.05;
         let g_drag_t = self.drag * 0.20 * mix.gain(0.6, 1.0);
-        let g_ecs_t = mix.ck * 0.010 * (p.running > 0.5) as u8 as f32;
+        let g_ecs_t = mix.ck * 0.015 * (p.running > 0.5) as u8 as f32;
         let g_buf_ext_t = buf * (1.0 - mix.ck) * 0.18 * mix.dist_gain;
         let g_buf_dry_t = buf * mix.ck * 0.45;
         // buffet thumps
