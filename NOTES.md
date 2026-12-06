@@ -1,4 +1,168 @@
-# Notes (work in progress)
+# Notes
 
-Decisions are collected here while the proof of concept is built; the final summary is at
-the end of the night.
+What was built, the decisions taken along the way, the behaviour test results, what is
+still weak, and what I would tune next.
+
+## What is done
+
+- **Workspace** in two crates: `skies_core` (simulation without graphics, testable headless)
+  and `skies_game` (macroquad window). The rendering base (GPU wrapper, shadows, post
+  processing, dynamic resolution, quality levels) comes from Cozy Rally.
+- **Flight physics** (`skies_core`): 6-DOF rigid body, quaternion attitude, fixed 240 Hz step
+  with an accumulator and render interpolation. Aerodynamics per surface: four wing panels,
+  two stabilators, two canted fins, the fuselage, each with its own aerodynamic centre, lift
+  curve (linear to ~17°, soft stall, post-stall decay, symmetric for negative alpha),
+  parasitic + induced drag, control-surface deflection changing the panel's lift, downwash
+  and wing wake on the tail, a centre-of-pressure shift and buffet with separation. Drag from
+  the gear, flaps, airbrake and transonic wave drag. Exponential atmosphere. Afterburning
+  engine with spool lag, light-off delay, density lapse and Mach ram effect. Three
+  spring-damper gear legs with rolling and side friction, anti-skid brakes, nose-wheel
+  steering and a static-friction anchor. Hull points for belly and wingtip contact; hard,
+  gear-up or water contact is a crash. Pilot G tolerance: grey-out, G-LOC (several seconds
+  with hands off the stick) and red-out.
+- **Control:** instructor mode by default. The mouse turns an aim direction, and the
+  instructor flies the aircraft there by commanding an acceleration: it rolls the lift
+  vector into place and flies a load factor, with feed-forward from the aircraft's own
+  quasi-static aerodynamics. It works only through the stick, rudder and nose wheel, so stall
+  and energy loss still happen. A fly-by-wire-style alpha/G limiter (9 g, -3 g, 20°) works
+  in both modes and can be switched off. Manual mode puts the keyboard or gamepad on the
+  surfaces. Holding a stick key in instructor mode takes over that axis.
+- **Flight lab and tests:** `examples/flightlab.rs` runs the scenarios headless, printing
+  metrics, text plots and CSV. `tests/behaviour.rs` checks the brief's behaviour goals plus
+  landing, crashes, stall speed, top speed, the limiter, the instructor and the target
+  aircraft.
+- **Game:** chase camera (follows the aim in instructor mode, lags the aircraft in manual
+  mode, positional lag under acceleration, shake at high G, stall buffet, ground roll and
+  impacts), cockpit camera, free look; keyboard, mouse and gamepad input; pause, help, reset;
+  particle effects without textures (crash fireball and smoke column, tyre smoke, scrape
+  dust, wingtip vapour at high G, vapour over the wing at high alpha); a second aircraft
+  flying a loop around the valley as a target to chase.
+- **HUD** (`hud/`): green glowing vector symbology with its own vector font. Speed and
+  altitude tapes, heading tape, conformal pitch ladder (cockpit), flight path marker, alpha,
+  G and max G, throttle, AB, engine %, gear, flaps, airbrake, brakes, mode, limiter, bank
+  scale, STALL / OVER-G / GEAR / PULL UP warnings, the instructor's aim marker, the target
+  box, grey-out / G-LOC / red-out overlays, crash screen, pause, help.
+- **Sound** (`audio/`): synthesised in real time (cpal), with no samples. Turbine whine from
+  blade-pass and compressor tones following the spool, a three-band roar following thrust,
+  afterburner rumble, light-off "whoomp" and crackle, wind rising with dynamic pressure,
+  canopy hiss in the cockpit, buffet, stall and over-G tones, G-LOC heartbeat, rolling and
+  runway joints, tyre chirp on touchdown, skid, scrape, gear motor and clunks, and the crash.
+  Doppler and distance from the camera, plus a muffled cockpit mix.
+- **World** (`scene/`), procedural terrain: a valley with the airfield (2.8 km runway with
+  threshold bars, designators, centre line, touchdown zone and aiming point marks, edge and
+  approach lights and PAPI, taxiways, apron, numbered hangars, hardened shelters, radar, tower,
+  fire station, fences, windsock, vehicles), hills with field patchwork, hedgerows, forests, villages with roads, a lake,
+  mountains with a far ring beyond the grid, and cumulus clouds. Sky, sun, fog and shadows
+  as in Cozy Rally.
+- **Aircraft model** (`models/`): a procedural F-35A look-alike (see below), with moving
+  flaperons, stabilators, rudders, gear with doors, an animated nozzle and an emissive
+  afterburner.
+
+## How it was made
+
+I wrote the core, the flight model, the control laws, the tests and the integration, and
+acted as quality control. Four subagents built the parts that can be judged by eye or ear,
+each in its own git worktree and branch, which I reviewed from screenshots and spectrograms
+before merging:
+the F-35 model, the scenery and airfield detail, the HUD and the sound. Work I found
+not good enough went back for another round: the HUD's chase-view clutter, labels cut at the
+tape edges, and the help text; the F-35's first pass, which had a slim generic fuselage instead of
+the F-35's wide blended body and no gear. Several agents were interrupted by the API usage
+limit and were resumed after the reset.
+
+## Decisions
+
+- **The aircraft is F-35A class rather than "a 12 t fighter":** the user asked for an
+  F-35 that looks nearly 1:1, so the physics geometry follows the real airframe (15.7 m
+  long, 10.7 m span, 42.7 m² wing, twin canted fins, all-moving stabilators). The mass is
+  set to 14 t (about empty plus a light fuel load) instead of a typical 20 t+ takeoff weight,
+  so that the brief's numbers still hold: T/W 1.11 with afterburner, liftoff 280–300 km/h,
+  clean stall about 220 km/h, about 1300 km/h at sea level.
+- **Takeoff distance is measured from brake release to 15 m height** (the usual "takeoff
+  distance" definition, 50 ft screen height): 576 m with the afterburner, 766 m without. The
+  ground roll itself is shorter (about 330 m with the afterburner, 500 m dry). That is
+  physically consistent with T/W 1.1, and pretending otherwise would have needed fake drag.
+- **Instructor = acceleration command with model feed-forward.** A plain PID on the nose
+  angle either oscillated or was sluggish over the speed range. Commanding a turn rate of
+  the flight path towards the aim, flying the lift vector (roll, then load factor), and
+  feeding forward the stick that trims the needed alpha (tabulated from the aircraft's own
+  quasi-static aerodynamics per flap setting) gives a crisp, non-oscillating response from
+  250 to 1300 km/h. It aims the flight path, not the nose, so the aircraft goes where the
+  marker is.
+- **The limiter is a fly-by-wire-style stick limit** from the same static model: the stick
+  that would trim the aircraft at the alpha where the load factor reaches 9 g (or 20°
+  alpha) at the current dynamic pressure, minus a lead on the alpha rate, plus a slow
+  integrator on the remaining alpha/G margin for what the static model misses (pitch-rate
+  damping in a sustained turn). An earlier proportional limiter on measured alpha and G
+  wound up or limit-cycled in hard turns.
+- **The limiter applies in manual mode too** (switchable with L), as on a fly-by-wire jet.
+- **Mouse aim like a modern flight game:** the mouse turns a world-fixed aim direction and
+  the chase camera looks along it (instead of a cursor on the screen, which would turn
+  forever as the camera follows). The aim frame levels itself to the horizon except near the
+  vertical, so loops go over the top. While the stick overrides the instructor, or in manual
+  mode, the aim follows the flight path so that releasing the stick holds the current path.
+- **The instructor runs at the physics rate** (`World::update_with` asks for controls before
+  every 240 Hz step), exactly as in the flight lab, so lab results carry over to the game.
+- **Parking brake on the threshold** until the first throttle or brake input, so the
+  aircraft really starts stopped (idle thrust is enough to creep).
+- **Positions in f32:** the world is about ±20 km, where f32 still resolves centimetres.
+  Render interpolation and the camera use the same numbers.
+- **Gamepad support on Linux is an opt-in cargo feature** because gilrs needs libudev
+  headers (as in Cozy Rally).
+
+## Behaviour test results
+
+`cargo test --release --workspace`: all pass. The behaviour goals from the brief, with the
+values the flight lab measures (`flightlab all`):
+
+| Goal | Result |
+|---|---|
+| Full power: takes off at a sensible speed after ~600–1000 m, longer without afterburner | Liftoff 301 km/h, 15 m height after 576 m (AB); 282 km/h, 766 m (dry) |
+| Trimmed level flight stable for a minute, no rotational drift | 60 s hands off: max rate 0.00°/s, altitude deviation 0.0 m, heading drift 0.0° |
+| Hard turn at high G loses speed | 750 km/h turn with the limiter: 40 % speed lost, alpha held at 20.0°; at 950 km/h the limiter holds 8–9.6 g, and without it the pull exceeds 9.8 g |
+| Too slow with the stick back: stall, nose drop, recoverable | Stalls at 234 km/h, alpha to 30°, nose drops 9.7° with the wings level, recovered in 12.6 s losing 305 m |
+| Released controls don't oscillate more and more | Pitch, roll and yaw doublets decay to 0.00, 0.02 and 0.03 of the first peak |
+| Standing on the runway with brakes: no creep, bounce or jitter | 20 s at idle: 0.00 cm drift, 0.06 mm height range, 0.04°/s max rate; holds 70 % throttle |
+
+Other checks:
+
+- 1 g stall speed: 216 km/h clean (static polar 219), 211 km/h in landing configuration.
+- Top speed at 300 m with full afterburner: 1295 km/h, Mach 1.08.
+- Roll rate at 600 km/h: 182°/s.
+- Landing: an approach at 285 km/h touches down at 271 km/h with 1.4 m/s sink, 490 m past
+  the threshold, and stops in 850 m.
+- A 2 m/s touchdown is fine; at 6 m/s, or with the gear up, it is a crash.
+- The target aircraft flies its circuit for 4 minutes: every waypoint, never below 120 m
+  above the ground, under 6 g.
+- In the game, `SKIES_AUTO=land` flies the approach spawn through the normal instructor
+  path: touchdown on the centre line at about 260 km/h, then braking to a stop.
+- The instructor reaches an aim 90° to the side and 10° up within 20 s, holding it within
+  3° with the wings level; stick input takes over the pitch axis.
+
+## What works weakly
+
+- **The model's stall is gentle and symmetric.** A wing drop happens only with sideslip, and
+  there is no real spin model. In a stall the nose drops about 10° and the recovery dive is
+  deep, about 300 m.
+- **Flaps add little lift** (landing-configuration stall speed is only 5 km/h lower), so
+  approaches are fast, which suits a delta-ish fighter.
+- **The instructor on the ground** steers with the nose wheel and rotates to the aim's
+  elevation (12° at most). If you aim high early, it pulls the stick back at low speed,
+  which is harmless but looks eager.
+- **Sound was balanced by measurement, not by ear** (no sound device in the build
+  container). The overall mix and the character of the crackle and roar need a real listen.
+- **Gamepads are untested on hardware.** The mapping follows Cozy Rally's gilrs code.
+- **No collision between the two aircraft,** and the target doesn't react to the player.
+- **Wingtip vapour** needs over about 5 g and is subtle; there are no persistent contrails
+  at altitude.
+
+## What I would tune next
+
+- A proper spin and departure model: asymmetric stall per wing panel with a yaw-rate
+  coupling, and a recovery procedure.
+- Ground effect in the landing flare, and flaperon/flap lift a little stronger.
+- A G-onset model for the pilot (the rate of G matters, not only the level), plus a
+  G-suit-style grey-out curve.
+- Instructor taxiing: a speed governor and steering along the taxiways.
+- Sound: listen and rebalance; stereo position from the camera; sonic boom on fly-bys.
+- The target aircraft: random routes, reacting to being chased, formation flying.
