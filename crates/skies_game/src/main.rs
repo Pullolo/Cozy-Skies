@@ -111,7 +111,7 @@ async fn main() {
     let mut world = World::new(terrain.clone(), params.clone(), hooks.spawn);
     let mut controls = world.aircraft.controls;
     let mut gpu = Gpu::new();
-    let scene = Scene::build(&terrain, &mut gpu);
+    let mut scene = Scene::build(&terrain, &mut gpu);
     let jet = JetModel::new(&mut gpu, &params);
     let mut cam = FlightCam::new();
     if let Some(m) = hooks.cam {
@@ -144,6 +144,7 @@ async fn main() {
         let dpi = screen_dpi_scale();
         let (sw, sh) = (screen_width(), screen_height());
         let view = cam.view(sw / sh);
+        scene.update(&mut gpu, &terrain, dt, view.eye);
         let mut env = scene.env;
         env.time = sim_time;
         let model = Mat4::from_rotation_translation(rot, pos);
@@ -160,6 +161,7 @@ async fn main() {
         gpu.begin_scene(0, 0, (sw * dpi) as i32, (sh * dpi) as i32);
         scene.draw_opaque(&mut gpu, &view);
         jet.draw(&mut gpu, &view, &env, model, &pose, cockpit);
+        scene.draw_alpha(&mut gpu, &view);
         gpu.end_scene();
         gpu.finish_frame(&scene.grade, sim_time);
 
