@@ -150,14 +150,6 @@ impl Painter {
         self.polyline(&pts, true, ink);
     }
 
-    /// Arc from angle a0 to a1 (radians, screen space: 0 = +x, positive = clockwise on screen)
-    pub fn arc(&mut self, c: Vec2, r: f32, a0: f32, a1: f32, ink: Ink) {
-        let span = (a1 - a0).abs();
-        let n = ((r / self.px).sqrt() * 3.2 * span / std::f32::consts::TAU).clamp(3.0, 64.0) as usize;
-        let pts: Vec<Vec2> = (0..=n).map(|i| c + Vec2::from_angle(a0 + (a1 - a0) * i as f32 / n as f32) * r).collect();
-        self.polyline(&pts, false, ink);
-    }
-
     /// Dashed line a->b with dashes of about `dash` px separated by `gap`, stretched so that
     /// both ends are full dashes
     pub fn dashed(&mut self, a: Vec2, b: Vec2, dash: f32, gap: f32, ink: Ink) {
@@ -305,7 +297,7 @@ fn strip(buf: &mut Buf, p: &[Vec2], closed: bool, prof: &[(f32, f32)], color: Co
         rows.push((p[0] - d * (ext + fade), nn, 0.0));
         rows.push((p[0] - d * ext, nn, 1.0));
     }
-    for i in 0..n {
+    for (i, &pi) in p.iter().enumerate() {
         let has_prev = closed || i > 0;
         let has_next = closed || i + 1 < n;
         let n_prev = if has_prev { perp(seg_dir((i + n - 1) % n)) } else { Vec2::ZERO };
@@ -319,7 +311,7 @@ fn strip(buf: &mut Buf, p: &[Vec2], closed: bool, prof: &[(f32, f32)], color: Co
         } else {
             n_next
         };
-        rows.push((p[i], normal, 1.0));
+        rows.push((pi, normal, 1.0));
     }
     if !closed {
         let d = seg_dir(n - 2);
