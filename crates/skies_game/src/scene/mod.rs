@@ -11,6 +11,7 @@ mod land;
 mod lights;
 mod paint;
 mod terrain;
+mod trees;
 
 use crate::render::gpu::{DrawParams, Environment, Gpu, GpuMesh, View};
 use crate::render::mesh::{mix, MeshBuilder};
@@ -21,6 +22,7 @@ use macroquad::math::{Mat4, Vec3};
 use skies_core::terrain::Terrain;
 use std::cell::Cell;
 use terrain::TerrainLayer;
+use trees::TreeLayer;
 
 /// Draw-call / triangle counters of the scene's own draws (`SKIES_SCENE_STATS=1` prints them)
 #[derive(Clone, Copy, Debug, Default)]
@@ -70,6 +72,7 @@ pub struct Scene {
     pub grade: Grade,
     land: Land,
     terrain: TerrainLayer,
+    trees: TreeLayer,
     sky: GpuMesh,
     field: AirfieldLayer,
     time: f32,
@@ -125,6 +128,7 @@ impl Scene {
             water_shallow: [0.36, 0.66, 0.66],
             grade: Grade { lift: [0.96, 0.97, 1.04], gain: [1.04, 1.01, 0.95], saturation: 1.06, warmth: 0.45, ..Grade::default() },
             field: AirfieldLayer::build(t, gpu),
+            trees: TreeLayer::new(t),
             land,
             terrain,
             sky: gpu.upload(&sky_dome()),
@@ -142,8 +146,9 @@ impl Scene {
         let jumped = self.eye.distance(eye) > 1500.0;
         self.eye = eye;
         self.terrain.update(gpu, t, eye, jumped);
+        self.trees.update(gpu, t, &self.land, eye, jumped);
         self.frame += 1;
-        if self.print_stats && self.frame % 20 == 1 {
+        if self.print_stats && (self.frame == 3 || self.frame % 60 == 0) {
             let s = self.stats.get();
             println!("scene stats: {} draw calls, {} chunks, {} tris", s.calls, s.chunks, s.tris);
         }
@@ -156,6 +161,7 @@ impl Scene {
     pub fn draw_shadow_casters(&self, gpu: &mut Gpu, light: &View) {
         let env = self.frame_env();
         self.field.draw_shadow_casters(gpu, light, &env, self.time);
+        self.trees.draw_shadow_casters(gpu, light, &env);
     }
 
     pub fn draw_opaque(&self, gpu: &mut Gpu, view: &View) {
@@ -168,6 +174,7 @@ impl Scene {
         }
         self.field.draw_ground(gpu, view, &env, &mut st);
         self.field.draw_objects(gpu, view, &env, self.time, &mut st);
+        self.trees.draw(gpu, view, &env, &mut st);
         self.field.draw_lights(gpu, view, &env, self.time, &mut st);
         let _ = &self.land;
         self.stats.set(st);

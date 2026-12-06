@@ -128,13 +128,6 @@ impl Fields {
         Vec2::new((c0 + c1) as f32 * 0.5, (r0 + r1) as f32 * 0.5)
     }
 
-    /// Cell span of field `id`: (first column, first row), (end column, end row)
-    pub fn bounds(&self, id: (u32, u32)) -> ((u32, u32), (u32, u32)) {
-        let (r0, r1) = self.band_rows[id.0 as usize];
-        let (c0, c1) = self.spans[id.0 as usize][id.1 as usize];
-        ((c0, r0), (c1, r1))
-    }
-
     /// Per-field shade variation 0..1
     pub fn shade(&self, i: usize, j: usize) -> f32 {
         let (b, c) = self.id(i, j);
@@ -220,6 +213,8 @@ pub struct Land {
     pub houses: Vec<House>,
     road_index: RoadIndex,
     house_index: std::collections::HashMap<(i32, i32), Vec<usize>>,
+    /// per band, per field: farmed or left as grass
+    farmed_tab: Vec<Vec<bool>>,
     pub seed: u32,
 }
 
@@ -232,7 +227,8 @@ impl Land {
         let villages = plan_villages(t);
         let roads = plan_roads(t, &villages);
         let road_index = RoadIndex::new(&roads);
-        let mut land = Land { fields, villages, roads, houses: Vec::new(), road_index, house_index: Default::default(), seed: t.seed };
+        let mut land = Land { fields, villages, roads, houses: Vec::new(), road_index, house_index: Default::default(), farmed_tab: Vec::new(), seed: t.seed };
+        land.farmed_tab = (0..land.fields.spans.len()).map(|b| (0..land.fields.spans[b].len()).map(|c| land.compute_farmed(t, (b as u32, c as u32))).collect()).collect();
         land.houses = plan_houses(t, &land);
         for (k, h) in land.houses.iter().enumerate() {
             land.house_index.entry(((h.pos.x / 100.0).floor() as i32, (h.pos.y / 100.0).floor() as i32)).or_default().push(k);
@@ -296,8 +292,12 @@ impl Land {
     }
 
     /// Cell (i, j) lies in a farmed field
-    pub fn farmed(&self, t: &Terrain, i: usize, j: usize) -> bool {
+    pub fn farmed(&self, i: usize, j: usize) -> bool {
         let id = self.fields.id(i, j);
+        self.farmed_tab[id.0 as usize][id.1 as usize]
+    }
+
+    fn compute_farmed(&self, t: &Terrain, id: (u32, u32)) -> bool {
         let c = self.fields.center(id);
         let (x, z) = (t.origin.x + c.x * t.cell, t.origin.y + c.y * t.cell);
         let pick = hash2(id.0 as i32 * 5 + 11, id.1 as i32 * 3 + 7, self.seed ^ 0xFA53);
@@ -309,9 +309,9 @@ impl Land {
         let fe = FIELD_ELEVATION;
         let f = fbm(x / 700.0 + 9.0, z / 700.0, 4, 23);
         let hills = smoothstep(fe + 10.0, fe + 70.0, h);
-        let big = smoothstep(-0.02, 0.2, f) * hills;
+        let big = smoothstep(0.02, 0.1, f) * hills;
         // small woods and copses among the fields
-        let woods = smoothstep(0.30, 0.40, f) * 0.95;
+        let woods = smoothstep(0.30, 0.35, f) * 0.95;
         let mut d = big.max(woods);
         d *= 1.0 - smoothstep(1150.0, 1380.0, h + value2(x / 260.0, z / 260.0, 5) * 90.0);
         d *= smoothstep(0.74, 0.86, ny);
@@ -329,8 +329,8 @@ impl Land {
         let grass_b = [0.41, 0.50, 0.26];
         let grass_dry = [0.54, 0.54, 0.34];
         let alpine = [0.50, 0.53, 0.33];
-        let canopy_a = [0.17, 0.29, 0.14];
-        let canopy_b = [0.22, 0.34, 0.16];
+        let canopy_a = [0.12, 0.22, 0.10];
+        let canopy_b = [0.17, 0.27, 0.12];
         let rock_a = [0.47, 0.45, 0.43];
         let rock_b = [0.58, 0.55, 0.51];
         let snow = [0.93, 0.95, 0.98];
@@ -343,7 +343,7 @@ impl Land {
         // farmland patchwork
         // whole fields are farmed or not, decided at the field's centre, so the farmland's
         // outline follows field edges instead of smudging into the grass
-        let farmed = self.farmed(t, i, j) && self.farm(t, x, z, h, ny) > 0.02;
+        let farmed = self.farmed(i, j) && self.farm(t, x, z, h, ny) > 0.02;
         let mut hard = farmed;
         if farmed {
             let crop = self.fields.crop(i, j);
@@ -367,7 +367,7 @@ impl Land {
         if f > 0.0 {
             hard &= f < 0.02;
             let cv = value2(x / 140.0, z / 140.0, 87) * 0.5 + 0.5;
-            c = mix3(c, mix3(canopy_a, canopy_b, cv), smoothstep(0.0, 0.7, f) * 0.92);
+            c = mix3(c, mix3(canopy_a, canopy_b, cv), smoothstep(0.05, 0.4, f) * 0.95);
         }
         // rock on steep slopes and high up, scree lighter
         let steep = 1.0 - smoothstep(0.66, 0.84, ny);
