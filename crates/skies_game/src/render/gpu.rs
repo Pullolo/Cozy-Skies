@@ -666,7 +666,7 @@ impl Gpu {
             let (w, h) = macroquad::miniquad::window::screen_size();
             let (w, h) = ((w as u32).max(1), (h as u32).max(1));
             let want_msaa = q == Quality::High && !self.msaa_broken;
-            let ok = self.post.as_ref().map_or(false, |p| p.w == w && p.h == h && (p.msaa == want_msaa || (want_msaa && !ctx.info().features.resolve_attachments)));
+            let ok = self.post.as_ref().is_some_and(|p| p.w == w && p.h == h && (p.msaa == want_msaa || (want_msaa && !ctx.info().features.resolve_attachments)));
             if !ok {
                 if let Some(p) = self.post.take() {
                     p.delete(ctx);
@@ -931,6 +931,7 @@ impl Gpu {
     }
 
     /// Draw immediate geometry (re-uploaded every call). Pipeline: 0 opaque, 1 alpha, 2 overlay.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_dynamic(&mut self, verts: &[Vertex], indices: &[u16], view: &View, env: &Environment, model: Mat4, p: &DrawParams, pipeline: u8) {
         if indices.is_empty() {
             return;

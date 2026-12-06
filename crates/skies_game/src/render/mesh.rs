@@ -61,7 +61,7 @@ impl MeshBuilder {
 
     /// Force subsequent geometry into a new chunk (spatial tiling for culling)
     pub fn begin_chunk(&mut self) {
-        if self.chunks.last().map_or(false, |c| !c.vertices.is_empty()) {
+        if self.chunks.last().is_some_and(|c| !c.vertices.is_empty()) {
             self.chunks.push(MeshChunk { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN), ..Default::default() });
         }
     }
@@ -146,6 +146,7 @@ impl MeshBuilder {
     }
 
     /// Cone-frustum along local Y: bottom radius r0 at -h, top r1 at +h
+    #[allow(clippy::too_many_arguments)]
     pub fn frustum(&mut self, m: Mat4, r0: f32, r1: f32, half_h: f32, segments: usize, color: [u8; 4], cap_color: [u8; 4]) {
         let mut bottom = Vec::with_capacity(segments);
         let mut top = Vec::with_capacity(segments);

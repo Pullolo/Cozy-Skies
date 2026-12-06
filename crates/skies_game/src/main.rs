@@ -309,15 +309,13 @@ async fn main() {
             })
             .collect();
         let shadows = gpu.begin_frame(render::quality());
-        if shadows {
-            if let Some(light) = gpu.begin_shadow(pos, &env) {
-                scene.draw_shadow_casters(&mut gpu, &light);
-                jet.draw(&mut gpu, &light, &env, model, &pose, false);
-                for (m, p) in &others {
-                    jet.draw(&mut gpu, &light, &env, *m, p, false);
-                }
-                gpu.end_shadow();
+        if shadows && let Some(light) = gpu.begin_shadow(pos, &env) {
+            scene.draw_shadow_casters(&mut gpu, &light);
+            jet.draw(&mut gpu, &light, &env, model, &pose, false);
+            for (m, p) in &others {
+                jet.draw(&mut gpu, &light, &env, *m, p, false);
             }
+            gpu.end_shadow();
         }
         gpu.begin_scene(0, 0, (sw * dpi) as i32, (sh * dpi) as i32);
         scene.draw_opaque(&mut gpu, &view);
