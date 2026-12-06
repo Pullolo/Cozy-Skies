@@ -52,7 +52,7 @@ pub struct HudState<'a> {
     /// Game paused (a calm "PAUSED" box in the centre)
     pub paused: bool,
     /// Mouse captured for instructor aiming; when false (and instructor is on) a hint asks
-    /// for a click
+    /// for a click (not while paused or crashed)
     pub mouse_captured: bool,
 }
 
@@ -219,7 +219,7 @@ pub fn draw(s: &HudState) {
         Some(info) => overlay::crash(&h, &mut p, &info),
         None => overlay::crash_reset(),
     }
-    if s.instructor && !s.mouse_captured && a.crashed.is_none() {
+    if s.instructor && !s.mouse_captured && !s.paused && a.crashed.is_none() {
         overlay::capture_hint(&h, &mut p);
     }
     if s.paused {
