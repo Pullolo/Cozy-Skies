@@ -13,9 +13,9 @@ use skies_core::terrain::Terrain;
 pub const TILE: usize = 40;
 /// LOD steps in grid cells and the distance (m) up to which each is used
 pub const LOD_STEP: [usize; 4] = [1, 2, 4, 8];
-const LOD_DIST: [f32; 3] = [2500.0, 5500.0, 11000.0];
+const LOD_DIST: [f32; 3] = [3000.0, 8000.0, 14000.0];
 /// Lazily built fine LODs: build below the first distance, free beyond the second
-const LAZY: [(f32, f32); 2] = [(2900.0, 4200.0), (6000.0, 7600.0)];
+const LAZY: [(f32, f32); 2] = [(3400.0, 4600.0), (8500.0, 10000.0)];
 
 /// Ground colour per terrain cell, with box-filtered mips for the coarse LODs
 pub struct GroundColors {
@@ -322,6 +322,16 @@ fn far_ring(t: &Terrain, land: &Land) -> MeshBuilder {
             }
         }
         let p = |i: usize, j: usize| Vec3::new(-b + i as f32 * s, h[j * (k + 1) + i], -b + j as f32 * s);
+        let mut cols = vec![[0u8; 4]; (k + 1) * (k + 1)];
+        for j in 0..=k {
+            for i in 0..=k {
+                let (il, ir, jl, jr) = (i.saturating_sub(1), (i + 1).min(k), j.saturating_sub(1), (j + 1).min(k));
+                let dx = (p(ir, j).y - p(il, j).y) / ((ir - il) as f32 * s);
+                let dz = (p(i, jr).y - p(i, jl).y) / ((jr - jl) as f32 * s);
+                let ny = 1.0 / (1.0 + dx * dx + dz * dz).sqrt();
+                cols[j * (k + 1) + i] = rgb(far_color(t, land, p(i, j), ny));
+            }
+        }
         let inside = |x0: f32, z0: f32| x0 >= -a - 1.0 && x0 + s <= a + 1.0 && z0 >= -a - 1.0 && z0 + s <= a + 1.0;
         for j in 0..k {
             for i in 0..k {
@@ -329,12 +339,12 @@ fn far_ring(t: &Terrain, land: &Land) -> MeshBuilder {
                 if inside(x0, z0) {
                     continue;
                 }
-                let (v00, v10, v11, v01) = (p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1));
+                let v = |i: usize, j: usize| (p(i, j), cols[j * (k + 1) + i]);
+                let (v00, v10, v11, v01) = (v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1));
+                // faceted lighting, smooth per-vertex colours (no blocky cells)
                 for tri in [[v00, v11, v10], [v00, v01, v11]] {
-                    let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
-                    let c = (tri[0] + tri[1] + tri[2]) / 3.0;
-                    let col = far_color(t, land, c, n.y);
-                    m.tri_n(tri[0], tri[1], tri[2], n, rgb(col));
+                    let n = (tri[1].0 - tri[0].0).cross(tri[2].0 - tri[0].0).normalize_or_zero();
+                    m.tri_smooth([(tri[0].0, n, tri[0].1), (tri[1].0, n, tri[1].1), (tri[2].0, n, tri[2].1)]);
                 }
             }
         }
@@ -358,8 +368,9 @@ fn far_ring(t: &Terrain, land: &Land) -> MeshBuilder {
 
 fn far_color(t: &Terrain, land: &Land, p: Vec3, ny: f32) -> [f32; 3] {
     let n = t.n - 1;
-    let i = (((p.x - t.origin.x) / t.cell).max(0.0) as usize).min(n - 1);
-    let j = (((p.z - t.origin.y) / t.cell).max(0.0) as usize).min(n - 1);
+    // outside the grid the field pattern repeats instead of smearing the edge cells
+    let i = (((p.x - t.origin.x) / t.cell).floor() as i64).rem_euclid(n as i64) as usize;
+    let j = (((p.z - t.origin.y) / t.cell).floor() as i64).rem_euclid(n as i64) as usize;
     let c = land.ground_color(t, i, j, p.x, p.z, p.y, ny).0;
     // coarse facets would look too contrasty: soften towards the average landscape tone
     mix3(c, [0.34, 0.42, 0.26], 0.15)

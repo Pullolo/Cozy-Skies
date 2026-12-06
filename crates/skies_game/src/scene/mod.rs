@@ -7,6 +7,7 @@
 //! scene pass, then the aircraft, then `draw_alpha` (clouds) before `gpu.end_scene()`.
 mod airfield;
 mod buildings;
+mod clouds;
 mod land;
 mod lights;
 mod paint;
@@ -18,6 +19,7 @@ use crate::render::gpu::{DrawParams, Environment, Gpu, GpuMesh, View};
 use crate::render::mesh::{mix, MeshBuilder};
 use crate::render::post::Grade;
 use airfield::AirfieldLayer;
+use clouds::Clouds;
 use land::Land;
 use settle::SettleLayer;
 use macroquad::math::{Mat4, Vec3};
@@ -76,6 +78,7 @@ pub struct Scene {
     terrain: TerrainLayer,
     trees: TreeLayer,
     settle: SettleLayer,
+    clouds: Clouds,
     sky: GpuMesh,
     field: AirfieldLayer,
     time: f32,
@@ -142,6 +145,7 @@ impl Scene {
             terrain,
             trees,
             settle,
+            clouds: Clouds::new(t, sun),
             sky: gpu.upload(&sky_dome()),
             time: 0.0,
             eye: Vec3::new(f32::MAX, 0.0, 0.0),
@@ -194,5 +198,10 @@ impl Scene {
     }
 
     /// Translucent scenery (clouds); after the opaque world and the aircraft
-    pub fn draw_alpha(&self, _gpu: &mut Gpu, _view: &View) {}
+    pub fn draw_alpha(&self, gpu: &mut Gpu, view: &View) {
+        let env = self.frame_env();
+        let mut st = self.stats.get();
+        self.clouds.draw(gpu, view, &env, &mut st);
+        self.stats.set(st);
+    }
 }
