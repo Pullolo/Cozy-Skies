@@ -80,6 +80,10 @@ pub(super) fn draw(h: &Hud, p: &mut Painter) {
             p.line(c + along * g, c + along * l, ink);
             continue;
         }
+        if !h.s.cockpit {
+            // external cameras: horizon only, the rungs would lie over the aircraft
+            continue;
+        }
         if step.abs() == 18 {
             // zenith / nadir
             let r = 9.0 * k;
@@ -112,6 +116,41 @@ pub(super) fn draw(h: &Hud, p: &mut Painter) {
         }
     }
     p.set_clip(None);
+}
+
+/// Bank-angle scale under the cockpit ladder: a fixed arc about the HUD centre with ticks at
+/// 0, 10, 20, 30, 45 and 60 degrees each side, and a pointer that hangs toward the true
+/// vertical (it swings right in a right bank, like the ladder's ground side).
+pub(super) fn bank_scale(h: &Hud, p: &mut Painter) {
+    const R: f32 = 194.0;
+    const SPAN: f32 = 62.0;
+    let ink = h.ink;
+    let on_arc = |deg: f32, r: f32| {
+        let t = deg.to_radians();
+        h.at(r * t.sin(), r * t.cos())
+    };
+    let arc: Vec<Vec2> = (0..=40).map(|i| on_arc(-SPAN + 2.0 * SPAN * i as f32 / 40.0, R)).collect();
+    p.polyline(&arc, false, ink);
+    for (deg, len) in [(0.0, 9.0), (10.0, 5.0), (20.0, 5.0), (30.0, 9.0), (45.0, 5.0), (60.0, 9.0)] {
+        for side in [-1.0, 1.0] {
+            if deg == 0.0 && side > 0.0 {
+                continue;
+            }
+            p.line(on_arc(deg * side, R), on_arc(deg * side, R + len), ink);
+        }
+    }
+    let bank = h.a.tele.bank;
+    if !bank.is_finite() {
+        return;
+    }
+    // pinned at the ends beyond the scale
+    let b = bank.clamp(-SPAN - 4.0, SPAN + 4.0);
+    let t = b.to_radians();
+    let (dir, side) = (vec2(t.sin(), t.cos()), vec2(t.cos(), -t.sin()));
+    let tip = h.at(dir.x * (R - 2.5), dir.y * (R - 2.5));
+    let base = h.at(dir.x * (R - 13.0), dir.y * (R - 13.0));
+    let half = side * 5.5 * h.k;
+    p.polyline(&[tip, base + half, base - half], true, ink);
 }
 
 /// Flight path marker, boresight and instructor aim marker

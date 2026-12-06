@@ -2,7 +2,7 @@
 //! closing to a black-out, red-out), "G-LOC", the crash screen, the controls help panel and
 //! its one-line hint. Gradients are per-vertex coloured meshes (smooth, no textures).
 use super::paint::{Align, Ink, Painter, with_alpha};
-use super::{GREEN, Hud, smoothstep};
+use super::{GREEN, Hud, WARM_WHITE, smoothstep};
 use macroquad::prelude::*;
 use skies_core::aircraft::{CrashInfo, CrashKind};
 
@@ -133,22 +133,40 @@ pub(super) fn crash(h: &Hud, p: &mut Painter, info: &CrashInfo) {
     p.text("PRESS R TO RESET", c + vec2(0.0, 62.0 * k), 12.0 * k, Align::Center, 0.0, Ink { core: with_alpha(GREEN, blink), glow: with_alpha(GREEN, 0.15 * blink), ..white });
 }
 
-const HELP: &[(&str, &str)] = &[
-    ("MOUSE", "AIM (INSTRUCTOR)"),
-    ("W / S", "THROTTLE"),
-    ("SHIFT", "AFTERBURNER (FULL THROTTLE)"),
-    ("A / D", "RUDDER"),
-    ("ARROWS / PAD", "STICK (MANUAL)"),
-    ("G", "GEAR"),
-    ("F", "FLAPS"),
-    ("B", "AIRBRAKE + WHEEL BRAKES"),
-    ("C", "CAMERA"),
-    ("RIGHT MOUSE", "HOLD: FREE LOOK"),
-    ("R", "RESET"),
-    ("V", "INSTRUCTOR / MANUAL"),
-    ("L", "LIMITER ON / OFF"),
-    ("H", "HELP"),
-    ("ESC", "QUIT"),
+/// Controls: (key, action, optional second line)
+const KEYS: &[(&str, &str, &str)] = &[
+    ("MOUSE", "AIM (INSTRUCTOR)", "CLICK CAPTURES, ESC RELEASES"),
+    ("W / S", "THROTTLE", ""),
+    ("SHIFT", "AFTERBURNER", "PUSHES THE THROTTLE TO FULL"),
+    ("ARROWS", "STICK (MANUAL)", "INSTRUCTOR: TAKE OVER THAT AXIS"),
+    ("A / D", "RUDDER", ""),
+    ("G", "GEAR", ""),
+    ("F", "FLAPS", ""),
+    ("B", "AIRBRAKE + WHEEL BRAKES", ""),
+    ("C", "CAMERA", ""),
+    ("R", "RESET", ""),
+    ("V", "INSTRUCTOR / MANUAL", ""),
+    ("L", "LIMITER ON / OFF", ""),
+    ("T", "TRIM TO STICK (MANUAL)", ""),
+    ("P", "PAUSE", ""),
+    ("RMB / Q HOLD", "FREE LOOK", ""),
+    ("H", "HELP", ""),
+];
+
+const PAD: &[(&str, &str, &str)] = &[
+    ("LEFT STICK", "AIM (INSTRUCTOR)", "STICK (MANUAL)"),
+    ("RIGHT STICK X", "RUDDER", ""),
+    ("RT / LT", "THROTTLE UP / DOWN", ""),
+    ("RB", "AFTERBURNER", ""),
+    ("LB + R STICK", "LOOK AROUND", ""),
+    ("A", "GEAR", ""),
+    ("X", "FLAPS", ""),
+    ("B", "BRAKES", ""),
+    ("Y", "CAMERA", ""),
+    ("BACK", "INSTRUCTOR / MANUAL", ""),
+    ("START", "RESET", ""),
+    ("D-PAD UP", "LIMITER", ""),
+    ("D-PAD DOWN", "HELP", ""),
 ];
 
 fn panel_inks(k: f32) -> (Ink, Ink) {
@@ -157,29 +175,80 @@ fn panel_inks(k: f32) -> (Ink, Ink) {
     (white, key)
 }
 
-/// Semi-transparent controls panel
+/// One column of the help panel; returns its height (px)
+#[allow(clippy::too_many_arguments)]
+fn help_column(p: &mut Painter, title: &str, rows: &[(&str, &str, &str)], x: f32, y: f32, key_w: f32, k: f32, white: Ink, key: Ink) -> f32 {
+    let size = 10.5 * k;
+    let row = 20.0 * k;
+    let sub_row = 13.0 * k;
+    p.text(title, vec2(x, y), 12.0 * k, Align::Left, 0.0, key.width(1.4 * k));
+    let mut cy = y + 26.0 * k;
+    let col = x + key_w;
+    for &(name, action, second) in rows {
+        p.text(name, vec2(col - 12.0 * k, cy), size, Align::Right, 0.0, key);
+        p.text(action, vec2(col + 4.0 * k, cy), size, Align::Left, 0.0, white);
+        if !second.is_empty() {
+            cy += sub_row;
+            p.text(second, vec2(col + 4.0 * k, cy), 8.5 * k, Align::Left, 0.0, white.fade(0.6));
+        }
+        cy += row;
+    }
+    cy - y
+}
+
+/// Semi-transparent controls panel: keyboard and mouse on the left, gamepad on the right
 pub(super) fn help(h: &Hud, p: &mut Painter) {
     let (sw, sh) = (h.s.screen_w, h.s.screen_h);
-    let k = sw.min(sh) / 720.0;
-    let row = 22.0 * k;
-    let size = 11.5 * k;
-    let (w, top_pad) = (560.0 * k, 58.0 * k);
-    let ht = top_pad + row * HELP.len() as f32 + 30.0 * k;
+    // fit narrow windows
+    let k = (sw.min(sh) / 720.0).min(sw * 0.96 / 900.0).min(sh * 0.96 / 498.0);
+    let (white, key) = panel_inks(k);
+    let (w, ht) = (900.0 * k, 498.0 * k);
     let r = Rect::new(sw * 0.5 - w * 0.5, sh * 0.5 - ht * 0.5, w, ht);
     p.fill_round_rect(r, 10.0 * k, Color::new(0.02, 0.04, 0.05, 0.86), 12.0 * k);
+    p.flush();
+    let edge = [vec2(r.x, r.y), vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)];
+    p.polyline(&edge, true, key.fade(0.35).width(1.0 * k));
+    let pad = 28.0 * k;
+    p.text("CONTROLS", vec2(r.x + pad, r.y + 26.0 * k), 15.0 * k, Align::Left, 0.0, key.width(1.6 * k));
+    p.line(vec2(r.x + pad, r.y + 42.0 * k), vec2(r.x + r.w - pad, r.y + 42.0 * k), key.fade(0.3).width(1.0 * k));
+    let top = r.y + 64.0 * k;
+    help_column(p, "KEYBOARD + MOUSE", KEYS, r.x + pad, top, 128.0 * k, k, white, key);
+    let x2 = r.x + r.w * 0.5 + 6.0 * k;
+    p.line(vec2(x2 - 18.0 * k, top - 6.0 * k), vec2(x2 - 18.0 * k, r.y + r.h - 40.0 * k), key.fade(0.2).width(1.0 * k));
+    help_column(p, "GAMEPAD", PAD, x2, top, 150.0 * k, k, white, key);
+    let foot = r.y + r.h - 18.0 * k;
+    p.text("CLOSE THE WINDOW TO QUIT", vec2(r.x + pad, foot), 9.0 * k, Align::Left, 0.0, white.fade(0.5));
+    p.text("H: CLOSE", vec2(r.x + r.w - pad, foot), 9.0 * k, Align::Right, 0.0, white.fade(0.5));
+}
+
+/// Calm "PAUSED" box in the centre
+pub(super) fn paused(h: &Hud, p: &mut Painter) {
+    let (sw, sh) = (h.s.screen_w, h.s.screen_h);
+    let k = sw.min(sh) / 720.0;
+    let c = vec2(sw * 0.5, sh * 0.5);
+    let r = Rect::new(c.x - 110.0 * k, c.y - 38.0 * k, 220.0 * k, 76.0 * k);
+    p.fill_round_rect(r, 8.0 * k, Color::new(0.02, 0.04, 0.05, 0.78), 10.0 * k);
+    p.flush();
     let (white, key) = panel_inks(k);
     let edge = [vec2(r.x, r.y), vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)];
-    p.flush();
     p.polyline(&edge, true, key.fade(0.35).width(1.0 * k));
-    p.text("CONTROLS", vec2(r.x + 28.0 * k, r.y + 28.0 * k), 15.0 * k, Align::Left, 0.0, key.width(1.6 * k));
-    p.line(vec2(r.x + 28.0 * k, r.y + 44.0 * k), vec2(r.x + r.w - 28.0 * k, r.y + 44.0 * k), key.fade(0.3).width(1.0 * k));
-    let col = r.x + 196.0 * k;
-    for (i, (keyname, action)) in HELP.iter().enumerate() {
-        let y = r.y + top_pad + row * (i as f32 + 0.5);
-        p.text(keyname, vec2(col - 16.0 * k, y), size, Align::Right, 0.0, key);
-        p.text(action, vec2(col + 8.0 * k, y), size, Align::Left, 0.0, white);
-    }
-    p.text("H: CLOSE", vec2(r.x + r.w - 28.0 * k, r.y + r.h - 16.0 * k), 9.5 * k, Align::Right, 0.0, white.fade(0.5));
+    p.text("PAUSED", c + vec2(0.0, -8.0 * k), 22.0 * k, Align::Center, 0.0, white.width(2.0 * k));
+    p.text("P: RESUME", c + vec2(0.0, 20.0 * k), 9.5 * k, Align::Center, 0.0, white.fade(0.55));
+}
+
+/// Instructor mode without a captured mouse: a small hint under the centre
+pub(super) fn capture_hint(h: &Hud, p: &mut Painter) {
+    let k = h.s.screen_w.min(h.s.screen_h) / 720.0;
+    // below the aircraft in the external cameras, above the bank scale in the cockpit
+    let pos = if h.s.cockpit { h.at(0.0, 74.0) } else { h.at(0.0, 222.0) };
+    let size = 10.5 * k;
+    let text = "CLICK TO CAPTURE THE MOUSE";
+    let w = super::font::text_width(text, size);
+    let r = Rect::new(pos.x - w * 0.5 - 12.0 * k, pos.y - 11.0 * k, w + 24.0 * k, 22.0 * k);
+    p.fill_round_rect(r, 11.0 * k, Color::new(0.03, 0.03, 0.03, 0.7), 4.0 * k);
+    p.flush();
+    let ink = Ink { core: WARM_WHITE, glow: Color::new(1.0, 0.8, 0.55, 0.1), width: 1.2 * k, glow_w: 2.5 * k, halo: 0.0, halo_w: 0.0 };
+    p.text(text, pos, size, Align::Center, 0.0, ink);
 }
 
 /// "H: HELP" in the bottom-left corner while the panel is hidden

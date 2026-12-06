@@ -47,6 +47,11 @@ pub struct HudState<'a> {
     pub time: f32,
     /// Show the controls help panel
     pub show_help: bool,
+    /// Game paused (a calm "PAUSED" box in the centre)
+    pub paused: bool,
+    /// Mouse captured for instructor aiming; when false (and instructor is on) a hint asks
+    /// for a click
+    pub mouse_captured: bool,
 }
 
 /// HUD phosphor green (slightly warm)
@@ -146,7 +151,8 @@ impl<'a> Hud<'a> {
     pub fn field(&self) -> Rect {
         use layout::*;
         let x = SPINE_X - 16.0;
-        if self.hdg_top { self.rect(-x, HDG_BOX_Y + 16.0, x, 206.0) } else { self.rect(-x, -206.0, x, -HDG_BOX_Y - 16.0) }
+        // cockpit: the bottom stops above the bank scale's lowest ticks
+        if self.hdg_top { self.rect(-x, HDG_BOX_Y + 16.0, x, 206.0) } else { self.rect(-x, -206.0, x, 178.0) }
     }
 
     /// Square-wave blink: true for the first `duty` fraction of each period
@@ -166,7 +172,17 @@ pub fn draw(s: &HudState) {
     let st;
     let s = match &demo {
         Some(d) => {
-            st = HudState { aircraft: &d.ac, view_proj: d.view_proj, instructor: d.instructor, limiter: d.limiter, aim_dir: d.aim_dir, show_help: d.show_help, ..*s };
+            st = HudState {
+                aircraft: &d.ac,
+                view_proj: d.view_proj,
+                instructor: d.instructor,
+                limiter: d.limiter,
+                aim_dir: d.aim_dir,
+                show_help: d.show_help,
+                paused: d.paused,
+                mouse_captured: d.mouse_captured,
+                ..*s
+            };
             &st
         }
         None => s,
@@ -183,6 +199,9 @@ pub fn draw(s: &HudState) {
     tapes::speed(&h, &mut p);
     tapes::altitude(&h, &mut p);
     tapes::heading(&h, &mut p);
+    if s.cockpit {
+        ladder::bank_scale(&h, &mut p);
+    }
     readouts::draw(&h, &mut p);
     ladder::markers(&h, &mut p);
     p.flush();
@@ -197,6 +216,12 @@ pub fn draw(s: &HudState) {
     match a.crashed {
         Some(info) => overlay::crash(&h, &mut p, &info),
         None => overlay::crash_reset(),
+    }
+    if s.instructor && !s.mouse_captured && a.crashed.is_none() {
+        overlay::capture_hint(&h, &mut p);
+    }
+    if s.paused {
+        overlay::paused(&h, &mut p);
     }
     if s.show_help {
         overlay::help(&h, &mut p);

@@ -176,6 +176,8 @@ async fn main() {
             aim_dir: None,
             time: sim_time,
             show_help: false,
+            paused: false,
+            mouse_captured: true,
         });
         audio::frame(&audio::AudioInput {
             aircraft: &world.aircraft,

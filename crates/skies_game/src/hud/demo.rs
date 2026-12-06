@@ -5,7 +5,7 @@
 //! `bank` (60 deg right bank, 10 deg pitch: the view is rotated to match), `inverted`,
 //! `vertical` (88 deg nose up), `dive` (70 deg down, 30 left bank); `instr` (aim
 //! 8 deg right / up), `instrback` (aim behind: edge arrow), `manual` (MAN, LIM OFF);
-//! `help`; `transit` (gear moving), `config` (flaps 2, speed brake), `ab` (afterburner),
+//! `help`, `paused`, `nocapture` (instructor without a captured mouse); `transit` (gear moving), `config` (flaps 2, speed brake), `ab` (afterburner),
 //! `mach` (M 0.93).
 use super::HudState;
 use macroquad::prelude::*;
@@ -20,6 +20,8 @@ pub(super) struct Demo {
     pub limiter: bool,
     pub aim_dir: Option<Vec3>,
     pub show_help: bool,
+    pub paused: bool,
+    pub mouse_captured: bool,
 }
 
 fn names() -> &'static [String] {
@@ -71,7 +73,7 @@ pub(super) fn apply(s: &HudState) -> Option<Demo> {
     if names.is_empty() {
         return None;
     }
-    let mut d = Demo { ac: s.aircraft.clone(), view_proj: s.view_proj, eye: s.eye, instructor: s.instructor, limiter: s.limiter, aim_dir: s.aim_dir, show_help: s.show_help };
+    let mut d = Demo { ac: s.aircraft.clone(), view_proj: s.view_proj, eye: s.eye, instructor: s.instructor, limiter: s.limiter, aim_dir: s.aim_dir, show_help: s.show_help, paused: s.paused, mouse_captured: s.mouse_captured };
     for n in names {
         let a = &mut d.ac;
         match n.as_str() {
@@ -129,6 +131,11 @@ pub(super) fn apply(s: &HudState) -> Option<Demo> {
                 d.limiter = false;
             }
             "help" => d.show_help = true,
+            "paused" => d.paused = true,
+            "nocapture" => {
+                d.instructor = true;
+                d.mouse_captured = false;
+            }
             "transit" => {
                 a.surfaces.gear = 0.5;
                 a.controls.gear_down = true;
