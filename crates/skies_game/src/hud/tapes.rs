@@ -3,7 +3,7 @@
 //! contents are clipped to their window and hidden behind the readout box.
 use super::layout::*;
 use super::paint::{Align, Painter};
-use super::Hud;
+use super::{Hud, smoothstep};
 use macroquad::prelude::*;
 
 struct Tape<'a> {
@@ -29,6 +29,13 @@ const BOX_H: f32 = 24.0;
 const MAJOR_LEN: f32 = 11.0;
 const MINOR_LEN: f32 = 6.0;
 const LABEL_DX: f32 = 16.0;
+/// Labels fade out over this distance (design units) before touching a window edge
+const LABEL_FADE: f32 = 9.0;
+
+/// Label opacity from its distance to the nearest window edge (negative = crossing it)
+fn edge_fade(margin: f32) -> f32 {
+    if margin <= 0.0 { 0.0 } else { smoothstep(0.0, LABEL_FADE, margin) }
+}
 /// Readout box pointer tip distance from the spine
 const BOX_TIP: f32 = 4.0;
 
@@ -46,6 +53,7 @@ fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
     let value = if t.value.is_finite() { t.value.clamp(-1e6, 1e6) } else { 0.0 };
     let i0 = ((value - span) / t.minor).floor() as i64;
     let i1 = ((value + span) / t.minor).ceil() as i64;
+    // spine and ticks are clipped to the windows
     for w in windows {
         p.set_clip(Some(w));
         p.line(h.at(sx, -half), h.at(sx, half), ink);
@@ -55,16 +63,26 @@ fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
                 continue;
             }
             let y = (value - m) * t.ppu;
-            let major = i.rem_euclid(t.major as i64) == 0;
-            let len = if major { MAJOR_LEN } else { MINOR_LEN };
+            let len = if i.rem_euclid(t.major as i64) == 0 { MAJOR_LEN } else { MINOR_LEN };
             p.line(h.at(sx, y), h.at(sx + t.side * len, y), ink);
-            if major {
-                let align = if t.side < 0.0 { Align::Right } else { Align::Left };
-                p.text(&(t.label)(m), h.at(sx + t.side * LABEL_DX, y), T_LABEL * h.k, align, 0.0, ink);
-            }
         }
     }
     p.set_clip(None);
+    // labels: only when the whole glyph box is inside a window, fading out near its edges
+    let th = T_LABEL * 0.5 + 1.0;
+    let align = if t.side < 0.0 { Align::Right } else { Align::Left };
+    for i in i0..=i1 {
+        let m = i as f32 * t.minor;
+        if i.rem_euclid(t.major as i64) != 0 || t.min_value.is_some_and(|lo| m < lo - 1e-3) {
+            continue;
+        }
+        let y = (value - m) * t.ppu;
+        let (lo, hi) = if y < 0.0 { (-half, -gap) } else { (gap, half) };
+        let f = edge_fade((y - th - lo).min(hi - (y + th)));
+        if f > 0.0 {
+            p.text(&(t.label)(m), h.at(sx + t.side * LABEL_DX, y), T_LABEL * h.k, align, 0.0, ink.fade(f));
+        }
+    }
     // readout box with a pointer to the spine
     let xi = sx + t.side * BOX_IN;
     let xo = sx + t.side * (BOX_IN + t.box_w);
@@ -128,7 +146,6 @@ pub(super) fn heading(h: &Hud, p: &mut Painter) {
     let ppd = 4.0;
     let hw = HDG_HALF_W;
     let win = h.rect(-hw, y(HDG_LABEL_Y - 9.0), hw, y(HDG_BASE_Y + 2.0));
-    p.set_clip(Some(win));
     let span = hw / ppd + 10.0;
     let i0 = ((hdg - span) / 5.0).floor() as i32;
     let i1 = ((hdg + span) / 5.0).ceil() as i32;
@@ -137,13 +154,19 @@ pub(super) fn heading(h: &Hud, p: &mut Painter) {
         let x = (deg as f32 - hdg) * ppd;
         let major = deg.rem_euclid(10) == 0;
         let len = if major { 10.0 } else { 5.0 };
+        p.set_clip(Some(win));
         p.line(h.at(x, y(HDG_BASE_Y)), h.at(x, y(HDG_BASE_Y - len)), ink);
+        p.set_clip(None);
         if major {
+            // whole label inside the window, fading near its ends
             let lab = format!("{:02}", deg.rem_euclid(360) / 10);
-            p.text(&lab, h.at(x, y(HDG_LABEL_Y)), T_LABEL * h.k, Align::Center, 0.0, ink);
+            let half_w = super::font::text_width(&lab, T_LABEL) * 0.5 + 1.0;
+            let f = edge_fade((x - half_w + hw).min(hw - (x + half_w)));
+            if f > 0.0 {
+                p.text(&lab, h.at(x, y(HDG_LABEL_Y)), T_LABEL * h.k, Align::Center, 0.0, ink.fade(f));
+            }
         }
     }
-    p.set_clip(None);
     // caret pointing at the tape
     let cy = HDG_BASE_Y + 3.0;
     p.polyline(&[h.at(-5.0, y(cy + 6.0)), h.at(0.0, y(cy)), h.at(5.0, y(cy + 6.0))], false, ink);
