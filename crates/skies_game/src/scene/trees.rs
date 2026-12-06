@@ -42,6 +42,8 @@ struct TreeTile {
     trees: Option<Vec<Tree>>,
     near: Option<GpuMesh>,
     far: Option<GpuMesh>,
+    /// forest canopy slab drawn where the real trees are not
+    shell: Option<GpuMesh>,
 }
 
 /// Distances (m) and density for a quality level
@@ -72,15 +74,18 @@ fn rnd(seed: u32, k: u32) -> f32 {
 }
 
 impl TreeLayer {
-    pub fn new(t: &Terrain) -> TreeLayer {
+    pub fn new(t: &Terrain, land: &Land, gpu: &mut Gpu) -> TreeLayer {
         let size = (t.n - 1) as f32 * t.cell;
         let n = (size / TILE_M).ceil() as usize;
+        let shells = canopy_shells(t, land, n);
         let mut tiles = Vec::with_capacity(n * n);
         for tz in 0..n {
             for tx in 0..n {
                 let (x0, z0) = (t.origin.x + tx as f32 * TILE_M, t.origin.y + tz as f32 * TILE_M);
                 let y = t.height(x0 + TILE_M * 0.5, z0 + TILE_M * 0.5);
-                tiles.push(TreeTile { x0, z0, y, trees: None, near: None, far: None });
+                let m = &shells[tiles.len()];
+                let shell = (!m.chunks.is_empty()).then(|| gpu.upload(m));
+                tiles.push(TreeTile { x0, z0, y, trees: None, near: None, far: None, shell });
             }
         }
         TreeLayer { tiles, reach: reach(crate::render::quality()), primed: false }
@@ -157,20 +162,21 @@ impl TreeLayer {
 
     fn visible_chunks(&self, view: &View, stats: &mut Stats, max_near: f32) -> Vec<GpuChunk> {
         let mut out = Vec::new();
+        let shadow = max_near < self.reach.near;
         for tile in &self.tiles {
             let d = Self::tile_dist(tile, view.eye);
-            let mesh = if d < self.reach.near.min(max_near) {
-                tile.near.as_ref().or(tile.far.as_ref())
-            } else if d < self.reach.far && max_near > self.reach.near {
-                tile.far.as_ref()
-            } else {
-                None
-            };
-            let Some(m) = mesh else { continue };
-            for c in &m.chunks {
-                if view.aabb_visible(c.min, c.max) {
-                    stats.add(c.count);
-                    out.push(GpuChunk { vb: c.vb, ib: c.ib, count: c.count, min: c.min, max: c.max });
+            let near = d < self.reach.near.min(max_near) && tile.near.is_some();
+            let meshes = [
+                if near { tile.near.as_ref() } else { None },
+                if !near && !shadow && d < self.reach.far { tile.far.as_ref() } else { None },
+                if !near && !shadow { tile.shell.as_ref() } else { None },
+            ];
+            for m in meshes.into_iter().flatten() {
+                for c in &m.chunks {
+                    if view.aabb_visible(c.min, c.max) {
+                        stats.add(c.count);
+                        out.push(GpuChunk { vb: c.vb, ib: c.ib, count: c.count, min: c.min, max: c.max });
+                    }
                 }
             }
         }
@@ -246,7 +252,7 @@ fn plant(t: &Terrain, land: &Land, x0: f32, z0: f32, density: f32) -> Vec<Tree> 
             [(a[0] + (b[0] - a[0]) * w) * tint, (a[1] + (b[1] - a[1]) * w) * tint, (a[2] + (b[2] - a[2]) * w) * tint]
         };
         let low = lod_height(t, x, z, 2).min(lod_height(t, x, z, 4)).min(h0);
-        out.push(Tree { pos: Vec3::new(x, h0, z), low, h, r, conifer, col, far: rnd(sd, 6) < 0.5, seed: sd });
+        out.push(Tree { pos: Vec3::new(x, h0, z), low, h, r, conifer, col, far: kind != 0 && rnd(sd, 6) < 0.7, seed: sd });
     };
     for gj in gj0..gj0 + cells {
         for gi in gi0..gi0 + cells {
@@ -435,4 +441,104 @@ fn far_mesh(trees: &[Tree]) -> MeshBuilder {
         }
     }
     m
+}
+
+/// Canopy height of the distant forest slab above the (LOD 1) ground
+const CANOPY: f32 = 14.0;
+/// Forest density that counts as "inside" the slab
+const CANOPY_TH: f32 = 0.3;
+
+/// Forest canopy slabs for every tile (tile order as `TreeLayer::tiles`): marching squares
+/// on the forest density sampled every 50 m give crisp, smooth outlines; the top follows the
+/// ground 14 m up with a mottled canopy colour, and dark skirts close the forest edges.
+fn canopy_shells(t: &Terrain, land: &Land, ntiles: usize) -> Vec<MeshBuilder> {
+    let step = 2usize;
+    let g = (t.n - 1) / step + 1;
+    let s = t.cell * step as f32;
+    let mut dens = vec![0.0f32; g * g];
+    std::thread::scope(|sc| {
+        let rows = g.div_ceil(4);
+        for (k, chunk) in dens.chunks_mut(rows * g).enumerate() {
+            sc.spawn(move || {
+                for (r, row) in chunk.chunks_mut(g).enumerate() {
+                    let j = k * rows + r;
+                    for (i, d) in row.iter_mut().enumerate() {
+                        let (x, z) = (t.origin.x + i as f32 * s, t.origin.y + j as f32 * s);
+                        *d = land.forest(t, x, z, t.grid((i * step) as isize, (j * step) as isize), t.normal(x, z).y);
+                    }
+                }
+            });
+        }
+    });
+    let per = (TILE_M / s).round() as usize;
+    let mut out = Vec::with_capacity(ntiles * ntiles);
+    for tz in 0..ntiles {
+        for tx in 0..ntiles {
+            let mut m = MeshBuilder::new();
+            for j in tz * per..((tz + 1) * per).min(g - 1) {
+                for i in tx * per..((tx + 1) * per).min(g - 1) {
+                    shell_cell(&mut m, t, &dens, g, s, i, j);
+                }
+            }
+            out.push(m);
+        }
+    }
+    out
+}
+
+fn shell_cell(m: &mut MeshBuilder, t: &Terrain, dens: &[f32], g: usize, s: f32, i: usize, j: usize) {
+    // corners counter-clockwise seen from above: (i,j) (i,j+1) (i+1,j+1) (i+1,j)
+    let corners = [(i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j)];
+    let val: [f32; 4] = corners.map(|(a, b)| dens[b * g + a]);
+    if val.iter().all(|&v| v < CANOPY_TH) {
+        return;
+    }
+    let pos = |(a, b): (usize, usize)| Vec2::new(t.origin.x + a as f32 * s, t.origin.y + b as f32 * s);
+    // polygon of the inside part: corners inside plus the crossing points on the cell edges
+    let mut poly: Vec<(Vec2, bool)> = Vec::with_capacity(8);
+    for k in 0..4 {
+        let (va, vb) = (val[k], val[(k + 1) % 4]);
+        let (pa, pb) = (pos(corners[k]), pos(corners[(k + 1) % 4]));
+        if va >= CANOPY_TH {
+            poly.push((pa, false));
+        }
+        if (va >= CANOPY_TH) != (vb >= CANOPY_TH) {
+            let f = ((CANOPY_TH - va) / (vb - va)).clamp(0.02, 0.98);
+            poly.push((pa + (pb - pa) * f, true));
+        }
+    }
+    if poly.len() < 3 {
+        return;
+    }
+    // lumpy top: crowns of uneven height
+    let top = |p: Vec2| Vec3::new(p.x, lod_height(t, p.x, p.y, 2) + CANOPY + 4.0 * value2(p.x / 38.0, p.y / 38.0, 0xC9), p.y);
+    let color = |p: Vec2, f: f32| {
+        let v = value2(p.x / 70.0, p.y / 70.0, 0xCA) * 0.5 + 0.5;
+        let w = value2(p.x / 400.0, p.y / 400.0, 0xCB) * 0.5 + 0.5;
+        let c = [0.13 + 0.06 * w, 0.23 + 0.05 * w, 0.11 + 0.02 * w];
+        let k = (0.72 + 0.5 * v) * f;
+        rgb([c[0] * k, c[1] * k, c[2] * k])
+    };
+    let vert = |p: Vec2, edge: bool| {
+        let n = (t.normal(p.x, p.y) + Vec3::Y * 0.6).normalize();
+        (top(p), n, color(p, if edge { 0.85 } else { 1.0 }))
+    };
+    let v0 = vert(poly[0].0, poly[0].1);
+    for k in 1..poly.len() - 1 {
+        m.tri_smooth([v0, vert(poly[k + 1].0, poly[k + 1].1), vert(poly[k].0, poly[k].1)]);
+    }
+    // skirts along the outline (consecutive crossing points)
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        if !(a.1 && b.1) {
+            continue;
+        }
+        let (ta, tb) = (top(a.0), top(b.0));
+        let (ba, bb) = (Vec3::new(ta.x, ta.y - CANOPY - 3.0, ta.z), Vec3::new(tb.x, tb.y - CANOPY - 3.0, tb.z));
+        let d = tb - ta;
+        let n = Vec3::new(d.z, 0.0, -d.x).normalize_or_zero();
+        let (ct, cb) = (color(a.0, 0.75), color(a.0, 0.5));
+        m.tri_smooth([(ta, n, ct), (ba, n, cb), (bb, n, cb)]);
+        m.tri_smooth([(ta, n, ct), (bb, n, cb), (tb, n, ct)]);
+    }
 }

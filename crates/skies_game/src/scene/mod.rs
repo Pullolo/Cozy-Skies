@@ -115,6 +115,7 @@ impl Scene {
         let land = Land::plan(t);
         let t1 = std::time::Instant::now();
         let terrain = TerrainLayer::build(t, &land, gpu);
+        let trees = TreeLayer::new(t, &land, gpu);
         let t2 = std::time::Instant::now();
         let print_stats = std::env::var("SKIES_SCENE_STATS").is_ok();
         if print_stats {
@@ -128,9 +129,9 @@ impl Scene {
             water_shallow: [0.36, 0.66, 0.66],
             grade: Grade { lift: [0.96, 0.97, 1.04], gain: [1.04, 1.01, 0.95], saturation: 1.06, warmth: 0.45, ..Grade::default() },
             field: AirfieldLayer::build(t, gpu),
-            trees: TreeLayer::new(t),
             land,
             terrain,
+            trees,
             sky: gpu.upload(&sky_dome()),
             time: 0.0,
             eye: Vec3::new(f32::MAX, 0.0, 0.0),
