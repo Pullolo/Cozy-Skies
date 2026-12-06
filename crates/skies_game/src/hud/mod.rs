@@ -174,7 +174,7 @@ pub fn draw(s: &HudState) {
     let mut p = Painter::new();
     let mut h = Hud::new(s);
     if a.crashed.is_some() {
-        h.ink = h.ink.fade(0.4);
+        h.ink = h.ink.fade(0.3);
     }
 
     // ------------------------------------------------------------- green symbology
@@ -193,8 +193,9 @@ pub fn draw(s: &HudState) {
     // ------------------------------------------------------------- overlays
     overlay::vision(&h, &mut p);
     p.flush();
-    if let Some(info) = a.crashed {
-        overlay::crash(&h, &mut p, &info);
+    match a.crashed {
+        Some(info) => overlay::crash(&h, &mut p, &info),
+        None => overlay::crash_reset(),
     }
     if s.show_help {
         overlay::help(&h, &mut p);

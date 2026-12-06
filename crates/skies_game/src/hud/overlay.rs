@@ -92,19 +92,32 @@ pub(super) fn vision(h: &Hud, p: &mut Painter) {
     }
 }
 
+thread_local! {
+    /// Time the current crash was first drawn (cleared when flying again)
+    static CRASH_T0: std::cell::RefCell<Option<f32>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Forget the crash time (called every frame the aircraft is not crashed)
+pub(super) fn crash_reset() {
+    CRASH_T0.with(|t| *t.borrow_mut() = None);
+}
+
 /// Darkened screen with the crash kind, impact speed and how to restart
 pub(super) fn crash(h: &Hud, p: &mut Painter, info: &CrashInfo) {
     let (sw, sh) = (h.s.screen_w, h.s.screen_h);
     let k = sw.min(sh) / 720.0;
     let c = vec2(sw * 0.5, sh * 0.5);
     let rmax = 0.5 * (sw * sw + sh * sh).sqrt();
-    p.fill_rect(Rect::new(0.0, 0.0, sw, sh), Color::new(0.02, 0.01, 0.01, 0.5));
-    radial(p, c, sw, sh, &ramp(Color::new(0.0, 0.0, 0.0, 1.0), rmax * 0.25, rmax, 0.0, 0.6, 6));
+    // fade in over the first moments after the impact
+    let since = h.s.time - CRASH_T0.with(|t| *t.borrow_mut().get_or_insert(h.s.time));
+    let f = smoothstep(0.0, 0.7, since);
+    p.fill_rect(Rect::new(0.0, 0.0, sw, sh), Color::new(0.02, 0.01, 0.01, 0.5 * f));
+    radial(p, c, sw, sh, &ramp(Color::new(0.0, 0.0, 0.0, 1.0), rmax * 0.25, rmax, 0.0, 0.6 * f, 6));
     let panel = Rect::new(c.x - 250.0 * k, c.y - 78.0 * k, 500.0 * k, 156.0 * k);
-    p.fill_round_rect(panel, 10.0 * k, Color::new(0.06, 0.02, 0.02, 0.6), 14.0 * k);
+    p.fill_round_rect(panel, 10.0 * k, Color::new(0.06, 0.02, 0.02, 0.6 * f), 14.0 * k);
     p.flush();
-    let red = Ink { core: Color::new(1.0, 0.42, 0.34, 1.0), glow: Color::new(1.0, 0.18, 0.1, 0.35), width: 3.0 * k, glow_w: 7.0 * k, halo: 0.4, halo_w: 4.0 * k };
-    let white = Ink { core: Color::new(0.96, 0.93, 0.88, 1.0), glow: Color::new(1.0, 0.85, 0.7, 0.1), width: 1.5 * k, glow_w: 3.5 * k, halo: 0.35, halo_w: 2.5 * k };
+    let red = Ink { core: Color::new(1.0, 0.42, 0.34, 1.0), glow: Color::new(1.0, 0.18, 0.1, 0.35), width: 3.0 * k, glow_w: 7.0 * k, halo: 0.4, halo_w: 4.0 * k }.fade(f);
+    let white = Ink { core: Color::new(0.96, 0.93, 0.88, 1.0), glow: Color::new(1.0, 0.85, 0.7, 0.1), width: 1.5 * k, glow_w: 3.5 * k, halo: 0.35, halo_w: 2.5 * k }.fade(f);
     p.text("CRASHED", c + vec2(0.0, -38.0 * k), 40.0 * k, Align::Center, 0.0, red);
     let kind = match info.kind {
         CrashKind::GroundImpact => "GROUND IMPACT",
@@ -116,7 +129,7 @@ pub(super) fn crash(h: &Hud, p: &mut Painter, info: &CrashInfo) {
     let sink = (-info.vel.y).max(0.0);
     let detail = format!("{speed:.0} KM/H   SINK {sink:.0} M/S");
     p.text(&detail, c + vec2(0.0, 36.0 * k), 12.0 * k, Align::Center, 0.0, white.fade(0.75));
-    let blink = 0.55 + 0.45 * (h.s.time * 3.0).sin().abs();
+    let blink = (0.55 + 0.45 * (h.s.time * 3.0).sin().abs()) * f;
     p.text("PRESS R TO RESET", c + vec2(0.0, 62.0 * k), 12.0 * k, Align::Center, 0.0, Ink { core: with_alpha(GREEN, blink), glow: with_alpha(GREEN, 0.15 * blink), ..white });
 }
 

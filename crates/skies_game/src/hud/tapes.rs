@@ -20,11 +20,11 @@ struct Tape<'a> {
     min_value: Option<f32>,
     label: &'a dyn Fn(f32) -> String,
     readout: String,
-    /// Readout box width (design units)
+    /// Readout box width and tape window width (design units)
     box_w: f32,
+    width: f32,
 }
 
-const TAPE_W: f32 = 64.0;
 const BOX_H: f32 = 24.0;
 const MAJOR_LEN: f32 = 11.0;
 const MINOR_LEN: f32 = 6.0;
@@ -36,7 +36,7 @@ fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
     let half = TAPE_HALF_H;
     let ink = h.ink;
     let sx = t.spine_x;
-    let out = sx + t.side * TAPE_W;
+    let out = sx + t.side * t.width;
     // two windows: above and below the readout box
     let gap = BOX_H * 0.5 + 3.0;
     let (x0, x1) = (sx.min(out) - 3.0, sx.max(out) + 3.0);
@@ -91,6 +91,7 @@ pub(super) fn speed(h: &Hud, p: &mut Painter) {
             label: &|m| format!("{m:.0}"),
             readout: format!("{:.0}", kmh.max(0.0)),
             box_w: SPEED_BOX_W,
+            width: 64.0,
         },
     );
 }
@@ -111,6 +112,7 @@ pub(super) fn altitude(h: &Hud, p: &mut Painter) {
             label: &|m| format!("{m:.0}"),
             readout: format!("{:.0}", alt),
             box_w: ALT_BOX_W,
+            width: 72.0,
         },
     );
 }
