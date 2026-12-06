@@ -1,5 +1,7 @@
 //! Cozy Skies: flying a fighter jet over a procedural valley (proof of concept).
+mod audio;
 mod camera;
+mod hud;
 mod models;
 mod render;
 mod scene;
@@ -48,6 +50,10 @@ impl Hooks {
                 Some(CamMode::Cockpit)
             } else if s == "chase" {
                 Some(CamMode::Chase)
+            } else if let Some(rest) = s.strip_prefix("fixed:") {
+                // fixed:ex,ey,ez,tx,ty,tz (world eye and look-at target)
+                let v: Vec<f32> = rest.split(',').filter_map(|x| x.parse().ok()).collect();
+                (v.len() == 6).then(|| CamMode::Fixed { eye: Vec3::new(v[0], v[1], v[2]), target: Vec3::new(v[3], v[4], v[5]) })
             } else if let Some(rest) = s.strip_prefix("orbit:") {
                 let v: Vec<f32> = rest.split(',').filter_map(|x| x.parse().ok()).collect();
                 Some(CamMode::Orbit { yaw: *v.first().unwrap_or(&30.0), pitch: *v.get(1).unwrap_or(&15.0), dist: *v.get(2).unwrap_or(&25.0) })
@@ -111,6 +117,7 @@ async fn main() {
     if let Some(m) = hooks.cam {
         cam.mode = m;
     }
+    audio::init();
     let mut sim_time = 0.0f32;
     let mut shot_i = 0usize;
     loop {
@@ -128,6 +135,7 @@ async fn main() {
             };
         }
         let alpha = world.update(dt, &controls);
+        let events = world.take_events();
         sim_time += dt;
         let (pos, rot) = world.render_pose(alpha);
         cam.update(pos, rot, params.eye, &terrain, dt);
@@ -156,21 +164,28 @@ async fn main() {
         gpu.finish_frame(&scene.grade, sim_time);
 
         // ------------------------------------------------------------------ 2D
-        let a = &world.aircraft;
-        let t = &a.tele;
-        let txt = format!(
-            "IAS {:4.0} km/h  ALT {:5.0} m  AoA {:5.1}  G {:4.1}  THR {:3.0}% {}  GEAR {}  FLAPS {}  {}",
-            t.ias * 3.6,
-            t.altitude,
-            t.alpha.to_degrees(),
-            t.nz_smooth,
-            controls.throttle * 100.0,
-            if a.engine.ab > 0.0 { "AB" } else { "  " },
-            if a.gear_locked_down() { "DN" } else { "UP" },
-            controls.flaps,
-            if a.crashed.is_some() { "CRASHED (R)" } else { "" }
-        );
-        draw_text(&txt, 12.0, 24.0, 22.0, WHITE);
+        hud::draw(&hud::HudState {
+            aircraft: &world.aircraft,
+            view_proj: view.view_proj,
+            eye: view.eye,
+            screen_w: sw,
+            screen_h: sh,
+            cockpit,
+            instructor: false,
+            limiter: true,
+            aim_dir: None,
+            time: sim_time,
+            show_help: false,
+        });
+        audio::frame(&audio::AudioInput {
+            aircraft: &world.aircraft,
+            events: &events,
+            cockpit,
+            cam_distance: view.eye.distance(pos),
+            closing_speed: 0.0,
+            paused: false,
+            dt,
+        });
 
         if shot_i < hooks.shots.len() && sim_time >= hooks.shots[shot_i] {
             let img = get_screen_data();

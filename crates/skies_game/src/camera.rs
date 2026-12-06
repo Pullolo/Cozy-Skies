@@ -10,6 +10,8 @@ pub enum CamMode {
     Cockpit,
     /// Fixed orbit around the aircraft: yaw (deg, 0 = behind), pitch (deg), distance (m)
     Orbit { yaw: f32, pitch: f32, dist: f32 },
+    /// Fixed world camera (screenshots of the scenery)
+    Fixed { eye: Vec3, target: Vec3 },
 }
 
 pub struct FlightCam {
@@ -65,10 +67,16 @@ impl FlightCam {
                 self.up = Vec3::Y;
                 self.fov = 50f32.to_radians();
             }
+            CamMode::Fixed { eye, target } => {
+                self.eye = eye;
+                self.target = target;
+                self.up = Vec3::Y;
+                self.fov = 55f32.to_radians();
+            }
         }
         // never below the ground
         let g = terrain.surface_height(self.eye.x, self.eye.z) + 0.6;
-        if self.eye.y < g && self.mode != CamMode::Cockpit {
+        if self.eye.y < g && matches!(self.mode, CamMode::Chase | CamMode::Orbit { .. }) {
             self.eye.y = g;
         }
     }
