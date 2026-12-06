@@ -121,33 +121,40 @@ pub(super) fn markers(h: &Hud, p: &mut Painter) {
     let ink = h.ink;
     let field = h.field();
     let fwd = a.forward();
-    let bore = h.project(fwd).unwrap_or(h.c);
+    // nose direction; None when it is behind or far outside the view (external cameras)
+    let bore = h.project(fwd).filter(|b| b.distance(h.c) < 3.0 * h.s.screen_w.max(h.s.screen_h));
 
-    // boresight / waterline "W"
-    let w: Vec<Vec2> = [(-22.0, 0.0), (-11.0, 0.0), (-5.5, 7.0), (0.0, 0.0), (5.5, 7.0), (11.0, 0.0), (22.0, 0.0)].iter().map(|&(x, y)| bore + vec2(x, y) * k).collect();
-    p.polyline(&w, false, ink);
+    // boresight / waterline "W" (only inside the field)
+    if let Some(b) = bore.filter(|b| field.contains(*b)) {
+        let w: Vec<Vec2> = [(-22.0, 0.0), (-11.0, 0.0), (-5.5, 7.0), (0.0, 0.0), (5.5, 7.0), (11.0, 0.0), (22.0, 0.0)].iter().map(|&(x, y)| b + vec2(x, y) * k).collect();
+        p.polyline(&w, false, ink);
+    }
 
-    // flight path marker: parked at the boresight when (nearly) stopped
+    // flight path marker: blends to the boresight when (nearly) stopped; hidden when its
+    // direction is behind the camera, crossed out when held at the field edge
     let sp = a.vel.length();
     let vel_pos = if sp > 0.5 { h.project(a.vel / sp) } else { None };
     let blend = smoothstep(6.0, 20.0, sp);
-    let mut pos = match vel_pos {
-        Some(v) if v.distance(bore) < 4000.0 * k => bore.lerp(v, blend),
-        _ => bore,
+    let pos = match (vel_pos, bore) {
+        (Some(v), Some(b)) => Some(b.lerp(v, blend)),
+        (Some(v), None) if blend >= 1.0 => Some(v),
+        (None, Some(b)) if blend <= 0.0 => Some(b),
+        _ => None,
     };
-    let r = 7.0 * k;
-    let inner = Rect::new(field.x + 24.0 * k, field.y + 12.0 * k, field.w - 48.0 * k, field.h - 24.0 * k);
-    let limited = vel_pos.is_none() && blend > 0.5 || !inner.contains(pos);
-    pos = pos.clamp(inner.point(), inner.point() + inner.size());
-    p.circle(pos, r, ink);
-    p.line(pos + vec2(-r, 0.0), pos + vec2(-r - 12.0 * k, 0.0), ink);
-    p.line(pos + vec2(r, 0.0), pos + vec2(r + 12.0 * k, 0.0), ink);
-    p.line(pos + vec2(0.0, -r), pos + vec2(0.0, -r - 7.0 * k), ink);
-    if limited {
-        // FPM held at the field edge: crossed out
-        let d = r * 1.25;
-        p.line(pos + vec2(-d, -d), pos + vec2(d, d), ink);
-        p.line(pos + vec2(-d, d), pos + vec2(d, -d), ink);
+    if let Some(pos) = pos.filter(|q| q.is_finite()) {
+        let r = 7.0 * k;
+        let inner = Rect::new(field.x + 24.0 * k, field.y + 12.0 * k, field.w - 48.0 * k, field.h - 24.0 * k);
+        let limited = !inner.contains(pos);
+        let pos = pos.clamp(inner.point(), inner.point() + inner.size());
+        p.circle(pos, r, ink);
+        p.line(pos + vec2(-r, 0.0), pos + vec2(-r - 12.0 * k, 0.0), ink);
+        p.line(pos + vec2(r, 0.0), pos + vec2(r + 12.0 * k, 0.0), ink);
+        p.line(pos + vec2(0.0, -r), pos + vec2(0.0, -r - 7.0 * k), ink);
+        if limited {
+            let d = r * 1.25;
+            p.line(pos + vec2(-d, -d), pos + vec2(d, d), ink);
+            p.line(pos + vec2(-d, d), pos + vec2(d, -d), ink);
+        }
     }
 
     // instructor aim marker

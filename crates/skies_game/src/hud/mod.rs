@@ -81,7 +81,7 @@ mod layout {
     pub const T_BOX: f32 = 16.0;
     pub const T_LABEL: f32 = 11.5;
     pub const T_DATA: f32 = 12.5;
-    pub const T_SMALL: f32 = 10.5;
+    pub const T_SMALL: f32 = 11.0;
 }
 
 /// Per-frame HUD context: scale, centre, projection, ink

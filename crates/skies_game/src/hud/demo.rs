@@ -2,7 +2,8 @@
 //! every HUD state can be screenshotted headless. Names:
 //! `stall`, `pullup`, `overg`, `gearwarn` (warnings); `grey` (grey-out tunnel), `gloc`
 //! (grey 0.9), `blackout` (G-LOC), `redout`; `crash`, `hard`, `water` (crash overlay);
-//! `bank` (60 deg right bank, 10 deg pitch: the view is rotated to match); `instr` (aim
+//! `bank` (60 deg right bank, 10 deg pitch: the view is rotated to match), `inverted`,
+//! `vertical` (88 deg nose up), `dive` (70 deg down, 30 left bank); `instr` (aim
 //! 8 deg right / up), `instrback` (aim behind: edge arrow), `manual` (MAN, LIM OFF);
 //! `help`; `transit` (gear moving), `config` (flaps 2, speed brake), `ab` (afterburner),
 //! `mach` (M 0.93).
@@ -50,6 +51,12 @@ fn set_attitude(d: &mut Demo, rot: Quat) {
     // the eye, as the HUD projects points at eye + dir * 1000)
     d.view_proj = d.view_proj * Mat4::from_translation(d.eye) * Mat4::from_quat(old * rot.inverse()) * Mat4::from_translation(-d.eye);
     attitude_telemetry(&mut d.ac);
+}
+
+/// Pitch / bank (deg, + = nose up / right wing down) at the current heading
+fn attitude(d: &mut Demo, pitch: f32, bank: f32) {
+    let rot = Quat::from_rotation_y(-d.ac.tele.heading.to_radians()) * Quat::from_rotation_x(pitch.to_radians()) * Quat::from_rotation_z(-bank.to_radians());
+    set_attitude(d, rot);
 }
 
 fn crash(d: &mut Demo, kind: CrashKind, speed: f32, sink: f32) {
@@ -103,10 +110,10 @@ pub(super) fn apply(s: &HudState) -> Option<Demo> {
             "crash" => crash(&mut d, CrashKind::GroundImpact, 86.0, 14.0),
             "hard" => crash(&mut d, CrashKind::HardLanding, 72.0, 6.5),
             "water" => crash(&mut d, CrashKind::Water, 140.0, 20.0),
-            "bank" => {
-                let rot = Quat::from_rotation_y(-d.ac.tele.heading.to_radians()) * Quat::from_rotation_x(10f32.to_radians()) * Quat::from_rotation_z(-60f32.to_radians());
-                set_attitude(&mut d, rot);
-            }
+            "bank" => attitude(&mut d, 10.0, 60.0),
+            "inverted" => attitude(&mut d, -4.0, 180.0),
+            "vertical" => attitude(&mut d, 88.0, 20.0),
+            "dive" => attitude(&mut d, -70.0, -30.0),
             "instr" | "instrback" => {
                 d.instructor = true;
                 let (fwd, right, up) = (a.forward(), a.right(), a.up());

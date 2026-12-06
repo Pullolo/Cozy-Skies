@@ -158,18 +158,19 @@ impl Painter {
         self.polyline(&pts, false, ink);
     }
 
-    /// Dashed line a->b: dashes of `dash` px separated by `gap`, starting with a dash at `a`
+    /// Dashed line a->b with dashes of about `dash` px separated by `gap`, stretched so that
+    /// both ends are full dashes
     pub fn dashed(&mut self, a: Vec2, b: Vec2, dash: f32, gap: f32, ink: Ink) {
         let len = a.distance(b);
         if len < 1e-3 {
             return;
         }
+        let n = ((len + gap) / (dash + gap)).round().max(1.0);
+        let dash = (len - (n - 1.0) * gap) / n;
         let d = (b - a) / len;
-        let mut s = 0.0;
-        while s < len {
-            let e = (s + dash).min(len);
-            self.line(a + d * s, a + d * e, ink);
-            s += dash + gap;
+        for i in 0..n as usize {
+            let s = i as f32 * (dash + gap);
+            self.line(a + d * s, a + d * (s + dash), ink);
         }
     }
 
