@@ -206,6 +206,10 @@ async fn main() {
         let act = input.update(dt, instructor);
         if act.toggle_pause {
             paused = !paused;
+            // free the mouse while paused, take it back after
+            if !scripted {
+                input.grab(!paused);
+            }
         }
         if act.toggle_help {
             show_help = !show_help;
@@ -339,6 +343,8 @@ async fn main() {
             aim_dir: instructor.then_some(aim_dir),
             time: sim_time,
             show_help,
+            paused,
+            mouse_captured: input.grabbed || scripted,
         });
         // closing speed between the aircraft and the listener (Doppler): + = approaching
         let cam_vel = match prev_eye {
