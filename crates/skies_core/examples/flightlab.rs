@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run --release -p skies_core --example flightlab -- [scenario] [--csv DIR] [--plot col,col]
-//! scenarios: all (default), takeoff, takeoff-dry, level, perturb, turn, turn-nolim, stall,
+//! scenarios: all (default), takeoff, takeoff-dry, takeoff-rolling, level, perturb, turn, turn-nolim, stall,
 //!            brakes, brakes-mil, landing, drop-soft, drop-hard, drop-gearup, topspeed, roll,
 //!            stallspeed, stallspeed-landing
 //! ```
@@ -128,10 +128,31 @@ fn main() {
         println!("neutral point {np:.3} m aft of CG, static margin {:.1}% MAC, T/W {tw:.2} (AB) {:.2} (dry)\n", np / p.mac * 100.0, p.thrust_dry / (p.mass * skies_core::atmosphere::GRAVITY));
     }
     let terrain = Arc::new(Terrain::generate(7));
+    if scenario == "polar" {
+        // quasi-static lift curve and trim (clean and landing flaps)
+        let terrain = lab::flat_terrain();
+        for flaps in [0u8, 2] {
+            let mut l = lab::Lab::in_air("polar", terrain.clone(), glam::Vec3::new(0.0, 1000.0, 0.0), 90.0, 500.0);
+            l.world.aircraft.surfaces.flap = l.world.aircraft.params.flap_detents[flaps as usize];
+            let a = l.ac();
+            let s = a.params.wing_area;
+            let w = a.params.mass * skies_core::atmosphere::GRAVITY;
+            println!("flaps {flaps}:  alpha   CL(ref {s} m2)  trim stab   stick   1G speed (km/h IAS)");
+            for i in 0..=25 {
+                let al = (i as f32 * 2.0).to_radians();
+                let st = a.trim_stab(al);
+                let (lift, _) = a.static_aero(al, st);
+                let v = if lift > 0.0 { (2.0 * w / (1.225 * lift)).sqrt() * 3.6 } else { f32::NAN };
+                println!("        {:5.1}   {:6.3}         {:6.1}      {:5.2}   {:6.0}", al.to_degrees(), lift / s, st.to_degrees(), a.stick_for_stab(st), v);
+            }
+        }
+        return;
+    }
     let runs: Vec<Run> = match scenario.as_str() {
         "all" => lab::all(terrain),
         "takeoff" => vec![lab::takeoff(terrain, true)],
         "takeoff-dry" => vec![lab::takeoff(terrain, false)],
+        "takeoff-rolling" => vec![lab::takeoff_rolling(terrain.clone(), true), lab::takeoff_rolling(terrain, false)],
         "level" => vec![lab::level_flight(600.0, 3000.0, 60.0)],
         "perturb" => vec![lab::perturbations(550.0, 3000.0)],
         "turn" => vec![lab::hard_turn(750.0, 3000.0, true)],

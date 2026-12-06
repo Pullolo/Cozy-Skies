@@ -125,6 +125,10 @@ pub struct AircraftParams {
     pub wave_drag_area: f32,
     pub mach_crit: f32,
     pub mach_peak: f32,
+    /// Loss of tail effectiveness in the wake of a fully stalled wing (fraction)
+    pub tail_wake: f32,
+    /// Buffet force on separated wing panels (fraction of the panel's q * area)
+    pub buffet_force: f32,
     /// Downwash gradient at the tail: eps = k * CL_wing / CL_alpha_wing
     pub downwash_gradient: f32,
     /// Extra rotational damping, body X/Y/Z: moment = -k * rho * V * omega.
@@ -249,7 +253,7 @@ impl Default for AircraftParams {
             control: Control::Flaperon { side },
             downwash: false,
             eta: 1.0,
-            cp_shift: 0.55,
+            cp_shift: 0.9,
         };
         let stab = |name, side: f32| SurfaceDef {
             name,
@@ -364,6 +368,8 @@ impl Default for AircraftParams {
             mach_crit: 0.86,
             mach_peak: 1.08,
             downwash_gradient: 0.35,
+            tail_wake: 0.35,
+            buffet_force: 0.08,
             extra_damping: Vec3::new(40.0, 32.0, 10.0),
             gear_drag_area: 0.5,
             flap_drag_area: 0.45,

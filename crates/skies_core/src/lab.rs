@@ -112,6 +112,12 @@ pub fn flat_terrain() -> Arc<Terrain> {
     Arc::new(Terrain::flat(0.0))
 }
 
+/// Flat ground at the airfield's elevation: the runway scenarios without the landscape
+/// around the airfield (used by the behaviour tests)
+pub fn runway_terrain() -> Arc<Terrain> {
+    Arc::new(Terrain::flat(crate::airfield::FIELD_ELEVATION))
+}
+
 impl Lab {
     fn with_world(name: &str, world: World) -> Lab {
         let c = world.aircraft.controls;
@@ -216,7 +222,10 @@ impl Lab {
     pub fn fly(&mut self, target: Vec3) {
         let mut c = self.c;
         self.inst.update(&self.world.aircraft, target, &mut c, DT);
-        c.pitch = self.lim.apply(&self.world.aircraft, c.pitch + c.pitch_trim, DT) - c.pitch_trim;
+        let want = c.pitch + c.pitch_trim;
+        let got = self.lim.apply(&self.world.aircraft, want, DT);
+        self.inst.limited(got - want);
+        c.pitch = got - c.pitch_trim;
         self.c = c;
     }
 
@@ -239,9 +248,7 @@ impl Lab {
     }
 
     pub fn finish(mut self) -> Run {
-        if self.crashed {
-            self.run.set("crashed", 1.0);
-        }
+        self.run.set("crashed", if self.crashed { 1.0 } else { 0.0 });
         self.run
     }
 
@@ -269,17 +276,34 @@ pub fn tas_for(ias_kmh: f32, altitude: f32) -> f32 {
 /// Takeoff from the threshold: full dry power on the brakes, release, (light the
 /// afterburner), rotate at `vr` km/h, lift off, gear up, climb out.
 pub fn takeoff(terrain: Arc<Terrain>, afterburner: bool) -> Run {
-    let name = if afterburner { "takeoff (afterburner)" } else { "takeoff (military power)" };
+    takeoff_from(terrain, afterburner, true)
+}
+
+/// Takeoff without the run-up on the brakes: the engine spools up from idle while rolling,
+/// the way a player usually starts from the threshold.
+pub fn takeoff_rolling(terrain: Arc<Terrain>, afterburner: bool) -> Run {
+    takeoff_from(terrain, afterburner, false)
+}
+
+fn takeoff_from(terrain: Arc<Terrain>, afterburner: bool, runup: bool) -> Run {
+    let name = match (afterburner, runup) {
+        (true, true) => "takeoff (afterburner)",
+        (false, true) => "takeoff (military power)",
+        (true, false) => "rolling takeoff from idle (afterburner)",
+        (false, false) => "rolling takeoff from idle (military power)",
+    };
     let mut lab = Lab::on_runway(name, terrain, 0);
     let hdg = lab.ac().tele.heading;
     let hdg = if lab.ac().tele.tas < 1.0 { lab.world.terrain.airfield.runway.heading_deg } else { hdg };
     let vr = 250.0;
-    // run-up on the brakes
-    // (the brakes hold up to ~85 % power, like the real thing)
+    // run-up on the brakes: the throttle goes to 85 % and the brake is released while the
+    // engine is still spooling (the brakes alone hold ~70 % throttle)
     lab.c.wheel_brake = 1.0;
-    lab.c.throttle = 0.85;
-    lab.run_for(12.0, |l| l.ac().engine.spool < 0.93 || l.t < 3.0);
-    lab.run.set("runup_drift_m", (lab.ac().pos - lab.origin).length());
+    if runup {
+        lab.c.throttle = 0.85;
+        lab.run_for(12.0, |l| l.ac().engine.spool < 0.93 || l.t < 3.0);
+        lab.run.set("runup_drift_m", (lab.ac().pos - lab.origin).length());
+    }
     // brake release
     lab.phase = 1;
     lab.c.wheel_brake = 0.0;
@@ -474,54 +498,60 @@ pub fn hard_turn(speed_kmh: f32, altitude: f32, limiter: bool) -> Run {
     lab.finish()
 }
 
-/// Slow flight, then full aft stick at idle: the wing stalls, the nose drops; then recover
-/// (stick forward, full power, wings level, ease out of the dive with the limiter on).
+/// 1 G stall: at idle, keep the altitude by easing the stick back as the speed decays (as a
+/// pilot does), keep pulling to full aft stick and hold it: the wing stalls, the aircraft
+/// sinks and the nose drops. Then recover: stick forward, full power, wings level, ease out of
+/// the dive with the limiter on.
 pub fn stall(altitude: f32) -> Run {
-    let mut lab = Lab::in_air("stall and recovery", flat_terrain(), Vec3::new(-6000.0, altitude, 0.0), 90.0, 380.0);
+    let mut lab = Lab::in_air("stall and recovery", flat_terrain(), Vec3::new(-6000.0, altitude, 0.0), 90.0, tas_for(330.0, altitude));
     lab.c.throttle = 0.0;
-    // slow down holding altitude
+    lab.lim.enabled = false;
+    // slow down holding altitude with the instructor until the stick is well back
     lab.run_for(60.0, |l| {
         l.hold(90.0, altitude);
         l.c.throttle = 0.0;
-        l.ac().tele.ias * 3.6 > 300.0
+        l.ac().tele.ias * 3.6 > 250.0
     });
     lab.run.set("entry_ias_kmh", lab.ac().tele.ias * 3.6);
     lab.phase = 1;
     let t0 = lab.t;
     let alt0 = lab.ac().pos.y;
+    let s0 = lab.c.pitch + lab.c.pitch_trim;
     let crit = lab.ac().params.surfaces[0].alpha_crit.to_degrees();
-    // full aft stick (ramped in over a second), idle, no limiter, wings held level by the
-    // ailerons as a pilot would (gently)
-    lab.lim.enabled = false;
     let mut stalled_at: Option<f32> = None;
-    let mut pitch_at_stall = 0.0;
-    let mut min_q_after: f32 = 0.0;
+    let mut stall_ias = 0.0;
+    let mut max_pitch_after: f32 = -90.0;
     let mut min_pitch_after: f32 = 90.0;
-    lab.run_for(9.0, |l| {
+    let mut drop: f32 = 0.0;
+    // keep easing back (0.12 per second) to full aft stick, then hold it 8 s
+    lab.run_for(30.0, |l| {
         let dt = l.t - t0;
-        l.c.pitch = (dt / 1.0).min(1.0);
+        l.c.pitch = (s0 + dt * 0.12).min(1.0);
         l.c.pitch_trim = 0.0;
-        l.c.roll = (-l.ac().tele.bank * 0.02).clamp(-0.3, 0.3);
-        l.c.yaw = 0.0;
+        // wings held level with the ailerons, gently
+        l.c.roll = (-l.ac().tele.bank * 0.02 - l.ac().roll_rate() * 0.1).clamp(-0.3, 0.3);
+        l.c.yaw = (l.ac().tele.beta * 2.0).clamp(-0.5, 0.5);
         l.c.throttle = 0.0;
         let a = l.ac();
-        if stalled_at.is_none() && a.tele.alpha.to_degrees() > crit {
+        if stalled_at.is_none() && a.tele.alpha.to_degrees() > crit + 1.0 {
             stalled_at = Some(l.t);
-            pitch_at_stall = a.tele.pitch;
+            stall_ias = a.tele.ias * 3.6;
         }
         if stalled_at.is_some() {
-            min_q_after = min_q_after.min(a.pitch_rate().to_degrees());
+            max_pitch_after = max_pitch_after.max(a.tele.pitch);
             min_pitch_after = min_pitch_after.min(a.tele.pitch);
+            drop = drop.max(max_pitch_after - a.tele.pitch);
         }
-        true
+        // hold full aft stick for 8 s after it reached the stop
+        !(l.c.pitch >= 1.0 && stalled_at.is_some_and(|t| l.t - t > 8.0))
     });
     let ph: Vec<Sample> = lab.phase_samples(1).copied().collect();
+    lab.run.set("stalled", if stalled_at.is_some() { 1.0 } else { 0.0 });
+    lab.run.set("stall_ias_kmh", stall_ias);
     lab.run.set("max_alpha", max_by(ph.iter().map(|s| s.alpha)));
     lab.run.set("max_stall_frac", max_by(ph.iter().map(|s| s.stall)));
-    lab.run.set("stalled", if stalled_at.is_some() { 1.0 } else { 0.0 });
-    lab.run.set("min_pitch_rate_after_stall", min_q_after);
-    lab.run.set("max_pitch", max_by(ph.iter().map(|s| s.pitch)));
-    lab.run.set("pitch_drop_after_stall", pitch_at_stall - min_pitch_after);
+    lab.run.set("nose_drop_deg", drop);
+    lab.run.set("min_pitch_in_stall", min_pitch_after);
     lab.run.set("max_bank_in_stall", max_by(ph.iter().map(|s| s.bank.abs())));
     lab.run.set("min_vs_in_stall", min_by(ph.iter().map(|s| s.vs)));
     // recovery
@@ -533,8 +563,9 @@ pub fn stall(altitude: f32) -> Run {
     lab.run_for(30.0, |l| {
         let dt = l.t - t1;
         l.c.throttle = 1.0;
-        if dt < 1.0 {
-            l.c.pitch = -0.4;
+        if dt < 1.5 {
+            // unload: stick forward
+            l.c.pitch = -0.2;
             l.c.roll = (-l.ac().tele.bank * 0.03).clamp(-1.0, 1.0);
         } else {
             let h = l.ac().tele.heading;
@@ -542,7 +573,7 @@ pub fn stall(altitude: f32) -> Run {
             l.fly(d);
         }
         let a = l.ac();
-        if recovered.is_none() && dt > 1.0 && a.tele.alpha.to_degrees() < 14.0 && a.tele.vertical_speed > 0.0 && a.tele.stall < 0.05 {
+        if recovered.is_none() && dt > 1.5 && a.tele.alpha.to_degrees() < 15.0 && a.tele.vertical_speed > 0.0 && a.tele.stall < 0.05 {
             recovered = Some(l.t - t1);
         }
         recovered.is_none() || l.t - t1 < recovered.unwrap() + 3.0
@@ -599,7 +630,7 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
     lab.c.gear_down = true;
     lab.c.flaps = 2;
     lab.thr_i = 0.45;
-    let approach_kmh = 275.0;
+    let approach_kmh = 285.0;
     let mut touchdown: Option<(f32, f32, f32)> = None;
     let mut first_sink: Option<f32> = None;
     let mut nose_down = false;
@@ -615,15 +646,18 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
             let ra = a.tele.radar_alt;
             let to_aim = aim - a.pos;
             let mut d = to_aim.normalize();
-            if ra < 14.0 {
-                // flare: shallow the descent progressively
+            if ra < 12.0 {
+                // flare: shallow the descent progressively, ease the power off
                 l.phase = 1;
                 let v = a.vel.length().max(30.0);
-                let vs_des = -0.5 - 0.14 * ra;
+                let vs_des = -0.7 - 0.16 * ra;
                 let fpa = (vs_des / v).asin();
                 let h = rw.heading_deg.to_radians();
                 d = Vec3::new(h.sin() * fpa.cos(), fpa.sin(), -h.cos() * fpa.cos());
-                l.c.throttle = 0.0;
+                l.autothrottle(approach_kmh - 25.0 * (1.0 - ra / 12.0));
+                if ra < 2.0 {
+                    l.c.throttle = 0.0;
+                }
             } else {
                 l.autothrottle(approach_kmh);
             }
@@ -632,11 +666,11 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
             d -= rw.right() * (side * 0.004).clamp(-0.05, 0.05);
             l.fly(d.normalize());
         } else {
-            if first_sink.is_none() {
-                if let Some(s) = l.run.events.iter().find(|e| e.contains("touchdown")) {
-                    let sink: f32 = s.split("sink ").nth(1).and_then(|r| r.split(' ').next()).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-                    first_sink = Some(sink);
-                }
+            if first_sink.is_none()
+                && let Some(s) = l.run.events.iter().find(|e| e.contains("touchdown"))
+            {
+                let sink: f32 = s.split("sink ").nth(1).and_then(|r| r.split(' ').next()).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                first_sink = Some(sink);
             }
             // derotate, then brake; keep straight with the rudder / nose wheel
             l.c.throttle = 0.0;
@@ -644,7 +678,8 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
             if a.wheels[0].contact {
                 nose_down = true;
             }
-            l.c.pitch = if nose_down { 0.0 } else { -0.15 };
+            // lower the nose gently (about 3 deg/s), then let it ride
+            l.c.pitch = if nose_down { 0.0 } else { ((-3f32.to_radians() - a.pitch_rate()) * 2.0 + 0.25).clamp(-0.3, 0.6) };
             l.c.wheel_brake = if nose_down { 1.0 } else { 0.0 };
             l.c.airbrake = true;
             let (_, side) = rw.local(a.pos);
@@ -754,15 +789,25 @@ pub fn stall_speed(flaps: u8, gear_down: bool) -> Run {
     lab.lim.enabled = false;
     let mut min_ias = f32::MAX;
     let mut alpha_at_min = 0.0;
+    // angle of maximum quasi-static lift in this configuration
+    let a_cl_max = {
+        let a = lab.ac();
+        (0..60).map(|i| (i as f32 * 0.5).to_radians()).fold((0.0f32, f32::MIN), |best, al| {
+            let l = a.static_aero(al, a.trim_stab(al)).0;
+            if l > best.1 { (al, l) } else { best }
+        }).0
+    };
     lab.run_for(120.0, |l| {
         l.hold(90.0, alt);
         // low power: a slow, quasi-steady deceleration
         l.c.throttle = 0.15;
         let a = l.ac();
         let ias = a.tele.ias * 3.6;
-        if (a.pos.y - alt).abs() < 15.0 && ias < min_ias {
+        // the 1 G stall: the angle of attack reaches that of maximum lift
+        if a.tele.alpha > a_cl_max {
             min_ias = ias;
             alpha_at_min = a.tele.alpha.to_degrees();
+            return false;
         }
         // stop when the altitude is clearly lost
         a.pos.y > alt - 120.0

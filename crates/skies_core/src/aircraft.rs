@@ -297,6 +297,105 @@ impl Aircraft {
         self.surfaces.gear >= 0.999
     }
 
+    /// Quasi-static aerodynamics at body angle of attack `alpha` (no sideslip, no rotation,
+    /// out of ground effect) with both stabilators at incidence `stab` and the current flaps:
+    /// (lift, pitching moment about the CG, + = nose up), per pascal of dynamic pressure.
+    /// The same surface model as `step`, so the alpha limiter and the instructor can work out
+    /// the stick for an angle of attack like a fly-by-wire computer would.
+    pub fn static_aero(&self, alpha: f32, stab: f32) -> (f32, f32) {
+        let p = &self.params;
+        // 1 Pa of dynamic pressure: rho = 0.02, |v| = 10
+        let dir = Vec3::new(0.0, -alpha.sin(), -alpha.cos());
+        let v = dir * 10.0;
+        let lift_dir = Vec3::new(0.0, alpha.cos(), -alpha.sin());
+        let (mut wing_cl, mut wing_area, mut sep, mut lift, mut moment) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let flap = self.surfaces.flap;
+        for pass in 0..2 {
+            for d in &p.surfaces {
+                if d.downwash != (pass == 1) || d.normal.y.abs() < 0.5 {
+                    continue;
+                }
+                let mut alpha_off = d.incidence;
+                let mut shift = 0.0;
+                match d.control {
+                    Control::Flaperon { .. } => shift = p.flap_tau * flap,
+                    Control::Stabilator { .. } => alpha_off += stab,
+                    _ => {}
+                }
+                if d.downwash && wing_area > 0.0 {
+                    alpha_off -= p.downwash_gradient * (wing_cl / wing_area) / p.surfaces[0].cl_alpha;
+                }
+                let mut sf = aero::surface_force(d, v, 0.02, alpha_off, shift, 1.0);
+                if d.downwash && wing_area > 0.0 {
+                    sf.force *= 1.0 - p.tail_wake * sep / wing_area;
+                }
+                if let Control::Flaperon { .. } = d.control {
+                    wing_cl += sf.coeffs.cl * d.area;
+                    wing_area += d.area;
+                    sep += sf.coeffs.separation * d.area;
+                }
+                lift += sf.force.dot(lift_dir);
+                let cp = d.pos + Vec3::Z * (d.cp_shift * sf.coeffs.separation);
+                moment += cp.cross(sf.force).x;
+            }
+        }
+        (lift, moment)
+    }
+
+    /// Stabilator incidence that balances the pitching moment at `alpha` (quasi-static);
+    /// clamped to the stabilator travel
+    pub fn trim_stab(&self, alpha: f32) -> f32 {
+        let p = &self.params;
+        // more leading-edge-up incidence = more nose-down moment
+        let (mut lo, mut hi) = (-p.stab_max_up, p.stab_max_down);
+        if self.static_aero(alpha, lo).1 <= 0.0 {
+            return lo;
+        }
+        if self.static_aero(alpha, hi).1 >= 0.0 {
+            return hi;
+        }
+        for _ in 0..14 {
+            let mid = 0.5 * (lo + hi);
+            if self.static_aero(alpha, mid).1 > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// Pitch stick (including trim) that sets the stabilators to `stab`
+    pub fn stick_for_stab(&self, stab: f32) -> f32 {
+        let p = &self.params;
+        if stab < 0.0 { -stab / p.stab_max_up } else { -stab / p.stab_max_down }
+    }
+
+    /// Angle of attack at which the quasi-static lift carries `n` g at dynamic pressure
+    /// `qbar`; limited to the angle of maximum lift (`None` alpha cap = that angle)
+    pub fn alpha_for_load(&self, n: f32, qbar: f32) -> f32 {
+        let p = &self.params;
+        let a_max = p.surfaces[0].alpha_crit;
+        let need = n * p.mass * crate::atmosphere::GRAVITY / qbar.max(1.0);
+        let sign = if need < 0.0 { -1.0 } else { 1.0 };
+        let need = need.abs();
+        // lift with the stabilators roughly trimmed (their share is small)
+        let lift = |a: f32| (self.static_aero(a * sign, -0.25 * a * sign).0) * sign;
+        if lift(a_max) <= need {
+            return a_max * sign;
+        }
+        let (mut lo, mut hi) = (if sign > 0.0 { -0.1 } else { 0.0 }, a_max);
+        for _ in 0..14 {
+            let mid = 0.5 * (lo + hi);
+            if lift(mid) < need {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi) * sign
+    }
+
     /// Advance the simulation by `dt` seconds.
     pub fn step(&mut self, input: &ControlInputs, terrain: &Terrain, dt: f32, events: &mut Vec<AircraftEvent>) {
         if self.crashed.is_some() {
@@ -404,6 +503,12 @@ impl Aircraft {
             }
             let induced = if matches!(d.control, Control::Flaperon { .. }) { ge } else { 1.0 };
             let mut sf = aero::surface_force(d, v_local, rho, alpha_off, shift, induced);
+            if d.downwash && sep_area > 0.0 {
+                // the tail sits in the stalled wing's wake: it loses effectiveness
+                let k = 1.0 - p.tail_wake * separation / sep_area;
+                sf.force *= k;
+                sf.q *= k;
+            }
             if let Control::Flaperon { .. } = d.control {
                 wing_cl += sf.coeffs.cl * d.area;
                 wing_area += d.area;
@@ -413,9 +518,10 @@ impl Aircraft {
                 // buffet: separated flow shakes the panel (also breaks a perfectly symmetric stall)
                 let sep = sf.coeffs.separation;
                 if sep > 0.01 {
-                    let k = (self.buffet_phase / 12) as u32 * 7 + i as u32 * 131;
-                    let n = hash_noise(k) * 0.6 + hash_noise(k / 3 + 977) * 0.4;
-                    sf.force.y += n * sep * 0.12 * sf.q * d.area;
+                    // mostly the same on both wings (pitch / heave), a little per panel (roll)
+                    let k = (self.buffet_phase / 12) * 7;
+                    let n = hash_noise(k) * 0.65 + hash_noise(k / 3 + 977) * 0.2 + hash_noise(k + i as u32 * 131) * 0.15;
+                    sf.force.y += n * sep * p.buffet_force * sf.q * d.area;
                 }
             }
             f_body += sf.force;

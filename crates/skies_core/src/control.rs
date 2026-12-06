@@ -12,60 +12,131 @@ const Q_REF: f32 = 13_800.0;
 /// Speed the roll gains are tuned at (m/s)
 const V_REF: f32 = 150.0;
 
-/// Alpha / G limiter: lowers (or raises) the pitch stick in proportion to how far the
-/// predicted angle of attack / load factor would go past the limits. The prediction leads with
-/// the pitch rate, so the limiter catches a fast pull before it overshoots much; being
-/// proportional it never winds up. Like a real FBW limiter it can overshoot a little on a
-/// violent pull at high speed.
+/// The aircraft's quasi-static pitch map (lift and trim stick against angle of attack) for
+/// the current flap setting, tabulated from `Aircraft::static_aero` and rebuilt when the flaps
+/// move. Lets the limiter and the instructor find "the stick for this alpha" and "the alpha
+/// for this load factor" cheaply every physics step.
+#[derive(Clone, Debug, Default)]
+pub struct StaticMap {
+    flap: f32,
+    /// alpha (rad) at index i = A0 + i * STEP
+    lift: Vec<f32>,
+    stick: Vec<f32>,
+    /// Index of maximum lift (positive / negative side)
+    i_max: usize,
+    i_min: usize,
+}
+
+impl StaticMap {
+    const A0: f32 = -0.42;
+    const STEP: f32 = 0.0087;
+    const N: usize = 145;
+
+    fn alpha(i: usize) -> f32 {
+        Self::A0 + i as f32 * Self::STEP
+    }
+
+    /// Rebuild if the flaps moved
+    pub fn update(&mut self, a: &Aircraft) {
+        if !self.lift.is_empty() && (a.surfaces.flap - self.flap).abs() < 0.004 {
+            return;
+        }
+        self.flap = a.surfaces.flap;
+        self.lift.clear();
+        self.stick.clear();
+        for i in 0..Self::N {
+            let al = Self::alpha(i);
+            let st = a.trim_stab(al);
+            self.lift.push(a.static_aero(al, st).0);
+            self.stick.push(a.stick_for_stab(st));
+        }
+        let zero = ((0.0 - Self::A0) / Self::STEP) as usize;
+        self.i_max = (zero..Self::N).max_by(|&x, &y| self.lift[x].total_cmp(&self.lift[y])).unwrap_or(Self::N - 1);
+        self.i_min = (0..=zero).min_by(|&x, &y| self.lift[x].total_cmp(&self.lift[y])).unwrap_or(0);
+    }
+
+    /// Angle of attack of maximum lift
+    pub fn alpha_max_lift(&self) -> f32 {
+        Self::alpha(self.i_max)
+    }
+
+    /// Angle of attack where the lift carries `n` g at dynamic pressure `qbar` (limited to the
+    /// angles of maximum / minimum lift)
+    pub fn alpha_for_load(&self, a: &Aircraft, n: f32, qbar: f32) -> f32 {
+        let need = n * a.params.mass * GRAVITY / qbar.max(1.0);
+        let (lo, hi) = (self.i_min, self.i_max);
+        if need >= self.lift[hi] {
+            return Self::alpha(hi);
+        }
+        if need <= self.lift[lo] {
+            return Self::alpha(lo);
+        }
+        // the lift rises monotonically between the two extremes
+        let mut i = lo;
+        while i + 1 < hi && self.lift[i + 1] < need {
+            i += 1;
+        }
+        let (l0, l1) = (self.lift[i], self.lift[i + 1]);
+        let f = if (l1 - l0).abs() > 1e-6 { ((need - l0) / (l1 - l0)).clamp(0.0, 1.0) } else { 0.0 };
+        Self::alpha(i) + f * Self::STEP
+    }
+
+    /// Pitch stick (including trim) that trims the aircraft at `alpha`
+    pub fn stick_for_alpha(&self, alpha: f32) -> f32 {
+        let x = ((alpha - Self::A0) / Self::STEP).clamp(0.0, (Self::N - 1) as f32 - 1e-3);
+        let i = x as usize;
+        let f = x - i as f32;
+        self.stick[i] * (1.0 - f) + self.stick[i + 1] * f
+    }
+}
+
+/// Alpha / G limiter, fly-by-wire style: from the aircraft's own quasi-static aerodynamics it
+/// works out the angle of attack where the load factor would reach the G limit at the current
+/// dynamic pressure (or the alpha limit, whichever comes first) and the stick that trims the
+/// aircraft there, and never lets the pitch stick go past that. While the angle of attack is
+/// still rising quickly the ceiling is lowered a little, to catch the short-period overshoot.
+/// The aircraft still bleeds energy, and with the limiter off it stalls and over-stresses.
 #[derive(Clone, Debug)]
 pub struct Limiter {
     pub enabled: bool,
     /// How hard the limiter is working (0..1), for the HUD
     pub active: f32,
-    /// Smoothed correction (stick units)
-    corr: f32,
+    prev_alpha: f32,
+    alpha_rate: f32,
+    map: StaticMap,
 }
 
 impl Default for Limiter {
     fn default() -> Self {
-        Limiter { enabled: true, active: 0.0, corr: 0.0 }
+        Limiter { enabled: true, active: 0.0, prev_alpha: 0.0, alpha_rate: 0.0, map: StaticMap::default() }
     }
 }
 
 impl Limiter {
     pub fn reset(&mut self) {
         self.active = 0.0;
-        self.corr = 0.0;
+        self.alpha_rate = 0.0;
     }
 
     /// Limit a pitch stick command (+ = nose up, including trim)
     pub fn apply(&mut self, a: &Aircraft, stick: f32, dt: f32) -> f32 {
-        if !self.enabled || a.tele.on_ground || a.tele.tas < 25.0 {
-            self.reset();
+        let t = &a.tele;
+        let rate = (t.alpha - self.prev_alpha) / dt.max(1e-4);
+        self.prev_alpha = t.alpha;
+        self.alpha_rate += (rate - self.alpha_rate) * (1.0 - (-dt * 30.0).exp());
+        if !self.enabled || t.on_ground || t.tas < 25.0 {
+            self.active = 0.0;
             return stick;
         }
         let p = &a.params;
-        let t = &a.tele;
-        let v = t.tas.max(30.0);
-        let q = a.pitch_rate();
-        // predicted alpha / load factor a moment ahead
-        let a_pred = t.alpha + q * 0.12;
-        let n_pred = t.nz + q * v / GRAVITY * 0.10;
-        let over_a = (a_pred - p.limit_alpha).to_degrees() * 0.22;
-        let over_g = (n_pred - p.limit_g) * 0.30;
-        let under_g = (p.limit_g_neg - n_pred) * 0.45;
-        let mut corr = 0.0f32;
-        if stick > -0.2 {
-            corr -= over_a.max(over_g).max(0.0);
-        }
-        if stick < 0.2 {
-            corr += under_g.max(0.0);
-        }
-        // a touch of smoothing against sensor jitter (buffet)
-        self.corr += (corr - self.corr) * (1.0 - (-dt * 40.0).exp());
-        let mut out = stick + self.corr;
-        // never push (pull) harder than needed to come back inside
-        out = out.clamp(stick.min(-0.3), stick.max(0.3));
+        let qbar = t.qbar.max(300.0);
+        self.map.update(a);
+        let a_hi = self.map.alpha_for_load(a, p.limit_g, qbar).min(p.limit_alpha);
+        let a_lo = self.map.alpha_for_load(a, p.limit_g_neg, qbar).max(-p.limit_alpha * 0.6);
+        let lead = 0.18;
+        let s_hi = self.map.stick_for_alpha(a_hi) - lead * self.alpha_rate.max(0.0);
+        let s_lo = self.map.stick_for_alpha(a_lo) - lead * self.alpha_rate.min(0.0);
+        let out = if s_lo < s_hi { stick.clamp(s_lo, s_hi) } else { stick };
         let target = if (out - stick).abs() > 0.01 { 1.0 } else { 0.0 };
         self.active += (target - self.active) * (1.0 - (-dt * 6.0).exp());
         out
@@ -99,11 +170,12 @@ pub struct Instructor {
     pub n_cmd: f32,
     /// Rotation integrator on the ground
     ground_i: f32,
+    map: StaticMap,
 }
 
 impl Default for Instructor {
     fn default() -> Self {
-        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, push: false, air: 0.0, n_cmd: 1.0, ground_i: 0.0 }
+        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, push: false, air: 0.0, n_cmd: 1.0, ground_i: 0.0, map: StaticMap::default() }
     }
 }
 
@@ -170,7 +242,9 @@ impl Instructor {
             // target straight behind: turn the way the lift already points
             a.up()
         };
-        let w_des = (ang * 1.6).min(0.75);
+        // path-turn gain: brisk at speed, gentler when slow (the flight path answers slower)
+        let k_path = 0.9 + 0.7 * smoothstep(90.0, 200.0, v);
+        let w_des = (ang * k_path).min(0.75);
         let vv = v.max(40.0);
         let a_des = e_hat * (w_des * vv);
         let lift = a_des + Vec3::Y * GRAVITY;
@@ -207,25 +281,41 @@ impl Instructor {
         let p_des = (phi_err * 3.0).clamp(-p_max, p_max);
         let roll_sched = (V_REF / v.max(40.0)).clamp(0.5, 3.0);
         let f_roll = ((p_des - a.roll_rate()) * 0.55 * roll_sched).clamp(-1.0, 1.0);
-        // PI on load factor with a lead from the pitch rate, scheduled by dynamic pressure
+        // pitch: model-based feed-forward (the angle of attack that carries the commanded
+        // load, and the stick that trims the aircraft there, from the aircraft's own
+        // quasi-static aerodynamics) plus a small PI on the load factor for what that model
+        // misses (pitch rate, thrust, transients) and pitch-rate damping
         let n_err = n_des - t.nz;
         let q_des = (n_des - n_base) * GRAVITY / vv;
-        self.pitch_i = (self.pitch_i + n_err * 0.10 * sched * dt).clamp(-1.0, 1.0);
+        self.map.update(a);
+        let alpha_des = self.map.alpha_for_load(a, n_des, t.qbar.max(300.0));
+        let stick_ff = self.map.stick_for_alpha(alpha_des);
+        self.pitch_i = (self.pitch_i + n_err * 0.05 * sched.min(2.0) * dt).clamp(-0.5, 0.5);
         let q_corr = q_des - a.pitch_rate();
-        let f_pitch = (self.pitch_i + n_err * 0.035 * sched + q_corr * 0.35 * sched).clamp(-1.0, 1.0);
+        let f_pitch = (stick_ff + self.pitch_i + n_err * 0.01 * sched.min(2.0) + q_corr * 0.3 * sched.clamp(0.5, 2.0)).clamp(-1.0, 1.0);
         // rudder: coordinate (kill sideslip) and damp yaw
         let f_yaw = (t.beta * 3.0 * sched.min(2.0) - yaw_rate * 0.6 * sched.min(2.0)).clamp(-1.0, 1.0);
 
         // ---------------------------------------------------------------- blend ground / air
+        // (stick values above are totals including trim)
         let k = self.air;
         if k < 0.999 {
-            // keep the integrator in step with what the ground mode is doing
-            self.pitch_i = self.pitch_i * k + g_pitch * (1.0 - k);
+            self.pitch_i *= k;
         }
-        c.pitch = (g_pitch * (1.0 - k) + f_pitch * k).clamp(-1.0, 1.0);
+        c.pitch = ((g_pitch * (1.0 - k) + f_pitch * k) - c.pitch_trim).clamp(-1.0, 1.0);
         c.roll = (g_roll * (1.0 - k) + f_roll * k).clamp(-1.0, 1.0);
         c.yaw = (g_yaw * (1.0 - k) + f_yaw * k).clamp(-1.0, 1.0);
         c.nose_steer = if on_ground { g_yaw } else { 0.0 };
+    }
+}
+
+impl Instructor {
+    /// Tell the instructor the limiter changed its pitch command by `delta` (stick units), so
+    /// its integrator doesn't wind up against the limit (back-calculation)
+    pub fn limited(&mut self, delta: f32) {
+        if delta.abs() > 1e-4 {
+            self.pitch_i = (self.pitch_i + delta * 0.5).clamp(-1.0, 1.0);
+        }
     }
 }
 
