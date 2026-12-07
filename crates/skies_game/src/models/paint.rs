@@ -74,6 +74,8 @@ pub fn glass(_p: Vec3, n: Vec3) -> [u8; 4] {
     rgba(c, 0.62)
 }
 
-pub fn grey(v: f32) -> [u8; 4] {
-    rgb([v, v, v * 1.02])
+/// The skin colour scaled by `f` (panel seams, shading)
+pub fn shade_skin(f: f32) -> [f32; 3] {
+    shade(SKIN, f)
 }
+

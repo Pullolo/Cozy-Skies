@@ -51,8 +51,8 @@ pub fn build_wheel(m: &mut MeshBuilder, radius: f32, width: f32, main: bool) {
     ];
     loft::lathe_z(m, to_x, &prof, 28, 0.0, Smooth { along: true, around: true, crease_cos: 0.5 }, &mut |_, j| {
         // a few darker tread blocks so the spin is visible
-        let v = if j % 7 == 0 { 0.045 } else { 0.07 };
-        rgb([v, v, v * 1.05])
+        let k = if j % 7 == 0 { 0.65 } else { 1.0 };
+        rgb([paint::TYRE[0] * k, paint::TYRE[1] * k, paint::TYRE[2] * k])
     });
     // rims / hubs: dished discs on both sides, gloss white with a darker centre
     for side in [-1.0f32, 1.0] {

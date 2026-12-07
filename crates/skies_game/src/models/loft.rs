@@ -20,8 +20,6 @@ pub struct Smooth {
     pub crease_cos: f32,
 }
 
-/// Faceted bands around, smooth along the length (the chamfered fuselage look)
-pub const FACETED: Smooth = Smooth { along: true, around: false, crease_cos: 0.80 };
 /// Smooth everywhere except sharp creases (glass, tyres, nozzle)
 pub const SMOOTH: Smooth = Smooth { along: true, around: true, crease_cos: 0.55 };
 
@@ -67,10 +65,8 @@ pub fn loft(m: &mut MeshBuilder, rings: &[Vec<Vec3>], closed: bool, sm: Smooth, 
             let corner = |di: isize, dj: isize| -> Vec3 {
                 let mut acc = n0;
                 let mut add = |n: Option<Vec3>| {
-                    if let Some(n) = n {
-                        if n.dot(n0) > sm.crease_cos {
-                            acc += n;
-                        }
+                    if let Some(n) = n.filter(|n| n.dot(n0) > sm.crease_cos) {
+                        acc += n;
                     }
                 };
                 // neighbouring quads sharing this corner
@@ -155,11 +151,6 @@ pub fn mirrored(src: &MeshBuilder) -> MeshBuilder {
     out
 }
 
-/// Append `src` transformed by `t` (normals rotated) - re-export of the builder method for brevity
-pub fn add(m: &mut MeshBuilder, src: &MeshBuilder, t: Mat4) {
-    m.append_transformed(src, t);
-}
-
 // ---------------------------------------------------------------------- airfoil panels
 
 /// One spanwise station of a lifting surface
@@ -176,10 +167,6 @@ pub struct Foil {
 }
 
 impl Foil {
-    pub fn lerp(&self, o: &Foil, s: f32) -> Foil {
-        Foil { le: self.le.lerp(o.le, s), chord: self.chord.lerp(o.chord, s), up: self.up.lerp(o.up, s).normalize_or_zero(), t: self.t + (o.t - self.t) * s }
-    }
-
     /// Point on the surface at chord fraction `f`, `side` +1 upper / -1 lower (0 = camber line)
     pub fn at(&self, f: f32, side: f32) -> Vec3 {
         self.le + self.chord * f + self.up * (half_thickness(f) * self.t * side)

@@ -63,7 +63,6 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 
 // ---------------------------------------------------------------------- layout constants
 
-pub const NOSE_Z: f32 = -9.1;
 /// Canopy glass: front tip and aft end (z)
 pub const CANOPY_FRONT: f32 = -6.45;
 pub const CANOPY_AFT: f32 = -3.1;
@@ -384,9 +383,9 @@ pub fn build_fuselage(m: &mut MeshBuilder) {
     }
     if std::env::var("SKIES_MODEL_STATS").is_ok() {
         for i in 1..pts.len() {
-            for j in 0..RING {
-                if pts[i][j].z <= pts[i - 1][j].z + 1e-4 && !matches!(rings[i - 1], Ring::Lip { tag: LipTag::Deep, .. }) {
-                    println!("fuselage ring {i} point {j}: z {} after {}", pts[i][j].z, pts[i - 1][j].z);
+            for (j, (p, q)) in pts[i].iter().zip(&pts[i - 1]).enumerate() {
+                if p.z <= q.z + 1e-4 && !matches!(rings[i - 1], Ring::Lip { tag: LipTag::Deep, .. }) {
+                    println!("fuselage ring {i} point {j}: z {} after {}", p.z, q.z);
                 }
             }
         }

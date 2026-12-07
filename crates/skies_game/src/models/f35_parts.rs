@@ -236,7 +236,7 @@ pub fn build_petals(m: &mut MeshBuilder, exit: Vec3, r_exit: f32, open: f32) {
         // tan heat tint grows towards the exit; petals alternate slightly
         let t = i as f32 / 3.0;
         let base = [0.33 + 0.08 * t, 0.32 + 0.05 * t, 0.31 + 0.01 * t];
-        let k = if (j / 4) % 2 == 0 { 1.0 } else { 0.93 };
+        let k = if (j / 4).is_multiple_of(2) { 1.0 } else { 0.93 };
         rgb([base[0] * k, base[1] * k, base[2] * k])
     };
     loft::loft(m, &rings, true, Smooth { along: true, around: true, crease_cos: 0.6 }, &mut |i, j, _, _| col(i, j));

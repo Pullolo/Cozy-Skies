@@ -5,7 +5,7 @@
 //! Every rigid part is one static mesh built in `new`, placed per frame with a Mat4 about its
 //! hinge. Left-hand parts are mirrored meshes; their transforms are the right-hand transform
 //! conjugated by the X mirror (`mirror_m`).
-use super::{f35_body as body, f35_cockpit as pit, f35_gear as gear, f35_parts as parts, loft};
+use super::{f35_body as body, f35_cockpit as pit, f35_details as details, f35_gear as gear, f35_parts as parts, loft};
 use crate::render::gpu::{DrawParams, Environment, Gpu, GpuMesh, View};
 use crate::render::mesh::MeshBuilder;
 use macroquad::math::{Mat4, Quat, Vec3};
@@ -111,6 +111,14 @@ impl Pair {
     fn new(gpu: &mut Gpu, m: &MeshBuilder) -> Pair {
         Pair { right: gpu.upload(m), left: gpu.upload(&loft::mirrored(m)) }
     }
+
+    fn side(&self, left: bool) -> &GpuMesh {
+        if left {
+            &self.left
+        } else {
+            &self.right
+        }
+    }
 }
 
 /// Landing gear meshes and their rig (indices into `JetPose::wheels`)
@@ -146,6 +154,8 @@ pub struct JetModel {
     glow: GpuMesh,
     pit: GpuMesh,
     screens: GpuMesh,
+    /// position lights red / green / white, formation strips
+    lights: [GpuMesh; 4],
     pilot: GpuMesh,
     glass: GpuMesh,
     lef: Hinged,
@@ -210,6 +220,9 @@ impl JetModel {
         let mut rud = MeshBuilder::new();
         let (ro, ra) = parts::build_rudder(&mut rud);
 
+        details::build_details(&mut m);
+        let lights = details::build_lights();
+
         // ---------------------------------------------------------- cockpit
         let mut pit_m = MeshBuilder::new();
         pit::build_cockpit(&mut pit_m);
@@ -232,6 +245,7 @@ impl JetModel {
             petals,
             glow: gpu.upload(&glow),
             pit: gpu.upload(&pit_m),
+            lights: [gpu.upload(&lights.red), gpu.upload(&lights.green), gpu.upload(&lights.white), gpu.upload(&lights.strips)],
             screens: gpu.upload(&screens),
             pilot: gpu.upload(&pilot),
             glass: gpu.upload(&glass),
@@ -342,15 +356,16 @@ impl JetModel {
             let upper = ret * q;
             let lower = ret * Mat4::from_translation(hub) * q;
             let wheel = ret * Mat4::from_translation(hub + Vec3::X * gear::MAIN_HUB_OFFSET) * Mat4::from_rotation_x(-spin);
-            let (side, mirror): (fn(&Pair) -> &GpuMesh, fn(Mat4) -> Mat4) = if left { (|p| &p.left, mirror_m) } else { (|p| &p.right, |m| m) };
-            gpu.draw(side(&r.main_upper), view, env, model * mirror(upper), &gp, false);
-            gpu.draw(side(&r.main_wheel), view, env, model * mirror(wheel), &gp, false);
+            let mirror = |m: Mat4| if left { mirror_m(m) } else { m };
+            gpu.draw(r.main_upper.side(left), view, env, model * mirror(upper), &gp, false);
+            gpu.draw(r.main_wheel.side(left), view, env, model * mirror(wheel), &gp, false);
             if !shadow {
-                gpu.draw(side(&r.main_lower), view, env, model * mirror(lower), &gp, false);
+                gpu.draw(r.main_lower.side(left), view, env, model * mirror(lower), &gp, false);
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_pair(gpu: &mut Gpu, view: &View, env: &Environment, model: Mat4, h: &Hinged, right: f32, left: f32, p: &DrawParams) {
         gpu.draw(&h.mesh, view, env, model * h.xf(right), p, false);
         gpu.draw(&h.left, view, env, model * mirror_m(h.xf(left)), p, false);
@@ -378,6 +393,12 @@ impl JetModel {
             gpu.draw(&self.screens, view, env, model, &DrawParams { tint: [glow, glow, glow, 1.0], unlit: 1.0, cast_shadow: false, ..Default::default() }, false);
             if !cockpit {
                 gpu.draw(&self.pilot, view, env, model, &pit_p, false);
+            }
+            // dim position lights and formation strips (brighter at night)
+            let k = 0.9 + 1.2 * env.night;
+            let cols = [[1.4 * k, 0.15 * k, 0.12 * k], [0.15 * k, 1.3 * k, 0.5 * k], [1.2 * k, 1.2 * k, 1.15 * k], [0.3 * k, 0.45 * k, 0.25 * k]];
+            for (mesh, c) in self.lights.iter().zip(cols) {
+                gpu.draw(mesh, view, env, model, &DrawParams { tint: [c[0], c[1], c[2], 1.0], unlit: 1.0, cast_shadow: false, ..Default::default() }, false);
             }
         }
         // nozzle: the petals close as thrust rises to military power and open again in
