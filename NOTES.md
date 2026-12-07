@@ -67,7 +67,8 @@ before merging:
 the F-35 model, the scenery and airfield detail, the HUD and the sound. Work I found
 not good enough went back for another round: the HUD's chase-view clutter, labels cut at the
 tape edges, and the help text; the F-35's first pass, which had a slim generic fuselage instead of
-the F-35's wide blended body and no gear. Several agents were interrupted by the API usage
+the F-35's wide blended body and no gear, and its second, whose side profile was still too
+thin (no dorsal hump behind the canopy, flat intake cheeks, a needle nose). Several agents were interrupted by the API usage
 limit and were resumed after the reset.
 
 ## Decisions
@@ -153,6 +154,10 @@ Other checks:
   container). The overall mix and the character of the crackle and roar need a real listen.
 - **Gamepads are untested on hardware.** The mapping follows Cozy Rally's gilrs code.
 - **No collision between the two aircraft,** and the target doesn't react to the player.
+- **The F-35 model** is close but not exact: the main gear folds inward in a plausible but
+  unverified way, the intake lips read as dark crescents from the front quarter, the fins
+  are drawn 15 cm shorter than the physics fin span (to match the real overall height),
+  and the afterburner flame uses flat colour bands (no additive blending).
 - **Wingtip vapour** needs over about 5 g and is subtle; there are no persistent contrails
   at altitude.
 
