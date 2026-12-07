@@ -1,4 +1,6 @@
 //! Cozy Skies: flying a fighter jet over a procedural valley (proof of concept).
+// no console window next to the game in release builds on Windows
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audio;
 mod camera;
 mod fx;
