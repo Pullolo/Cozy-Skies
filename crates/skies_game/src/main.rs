@@ -375,6 +375,11 @@ async fn main() {
         }
         // transparent: the clouds (far), then smoke, fire and vapour (near)
         scene.draw_alpha(&mut gpu, &view);
+        // canopy glass and afterburner flames
+        jet.draw_alpha(&mut gpu, &view, &env, model, &pose, cockpit);
+        for (m, p) in &others {
+            jet.draw_alpha(&mut gpu, &view, &env, *m, p, false);
+        }
         let cam_rot = camera::look_rot(cam.target - cam.eye, cam.up);
         fx.draw(&mut gpu, &view, &env, cam_rot);
         gpu.end_scene();
