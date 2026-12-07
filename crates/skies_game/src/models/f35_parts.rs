@@ -41,11 +41,11 @@ fn stab_le_z(x: f32) -> f32 {
 }
 
 fn wing_color(f0: f32) -> impl FnMut(Vec3, Vec3) -> [u8; 4] {
-    move |p: Vec3, _n: Vec3| {
+    move |p: Vec3, n: Vec3| {
         // darker band near the leading edge
         let f = wing_chord_frac(p);
         let edge = if f0 < 0.01 { 1.0 - (f / 0.08).clamp(0.0, 1.0) } else { 0.0 };
-        paint::surface(p, edge * 0.8)
+        paint::surface(p, n, edge * 0.8)
     }
 }
 
@@ -109,10 +109,10 @@ fn stab_foil(x: f32) -> Foil {
 /// Right stabilator (pivot at `STAB_PIVOT`, axis +X)
 pub fn build_stab(m: &mut MeshBuilder) {
     let st: Vec<Foil> = [0.92, STAB_ROOT_X, 2.3, STAB_TIP_X].iter().map(|&x| stab_foil(x)).collect();
-    loft::foil_solid(m, &st, &|_| 0.0, &|_| 1.0, 13, &mut |p, _| {
+    loft::foil_solid(m, &st, &|_| 0.0, &|_| 1.0, 13, &mut |p, n| {
         let f = stab_foil(p.x.abs());
         let fr = (p.z - f.le.z) / f.chord.z;
-        paint::surface(p, (1.0 - fr / 0.07).clamp(0.0, 1.0) * 0.8)
+        paint::surface(p, n, (1.0 - fr / 0.07).clamp(0.0, 1.0) * 0.8)
     });
 }
 
@@ -142,12 +142,12 @@ fn fin_foil(s: f32) -> Foil {
 }
 
 fn fin_color() -> impl FnMut(Vec3, Vec3) -> [u8; 4] {
-    |p: Vec3, _n: Vec3| {
+    |p: Vec3, n: Vec3| {
         let rel = p - FIN_ROOT;
         let s = (rel.dot(fin_span_dir()) / FIN_SPAN).clamp(0.0, 1.0);
         let f = fin_foil(s);
         let fr = (p.z - f.le.z) / f.chord.z;
-        paint::surface(p, (1.0 - fr / 0.06).clamp(0.0, 1.0) * 0.8)
+        paint::surface(p, n, (1.0 - fr / 0.06).clamp(0.0, 1.0) * 0.8)
     }
 }
 

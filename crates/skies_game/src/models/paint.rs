@@ -46,25 +46,28 @@ pub fn tone(p: Vec3) -> f32 {
 
 /// Fuselage / boom skin at `p` with face normal `n`
 pub fn skin(p: Vec3, n: Vec3) -> [u8; 4] {
-    let mut c = shade(SKIN, tone(p));
-    // undersides a touch lighter (the coating weathers differently), nose cone slightly darker
-    if n.y < -0.6 {
-        c = shade(c, 1.03);
-    }
+    // undersides lighter so bays, doors and shapes read in the shade below the jet
+    let mut c = shade(SKIN, tone(p) * under(n));
     if p.z < -7.25 {
         c = shade(c, 0.95);
     }
     rgb(c)
 }
 
-/// Thin intake lip edge
+/// Brightening of downward-facing skin (1 on top .. 1.5 straight down)
+fn under(n: Vec3) -> f32 {
+    let t = ((-n.y - 0.2) / 0.7).clamp(0.0, 1.0);
+    1.0 + 0.5 * t * t * (3.0 - 2.0 * t)
+}
+
+/// Intake cowl lip: a lighter polished edge that catches the light
 pub fn lip(_p: Vec3, _n: Vec3) -> [u8; 4] {
-    rgb(EDGE)
+    rgb(shade(SKIN, 1.22))
 }
 
 /// Wings and tails: `edge` 0..1 = nearness to the leading edge (darker edge band)
-pub fn surface(p: Vec3, edge: f32) -> [u8; 4] {
-    let c = shade(SKIN, tone(p));
+pub fn surface(p: Vec3, n: Vec3, edge: f32) -> [u8; 4] {
+    let c = shade(SKIN, tone(p) * under(n));
     rgb(mix(c, EDGE, edge.clamp(0.0, 1.0)))
 }
 
