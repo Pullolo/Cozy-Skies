@@ -271,6 +271,13 @@ fn fly_by_wire_roll_is_even_and_holds_the_bank() {
 /// flight path, held for `secs`. Returns (max |bank| deg, roll-rate reversals above 8 deg/s,
 /// min nz, max nz, final flight-path error deg).
 fn aim_step(right_deg: f32, up_deg: f32, secs: f32) -> (f32, usize, f32, f32, f32) {
+    let o = aim_from_bank(0.0, right_deg, up_deg, secs);
+    (o.0, o.1, o.2, o.3, o.4)
+}
+
+/// As `aim_step`, but first rolled to `bank0` deg with the stick (as with A/D) and let go.
+/// Also returns the least |bank| while the flight path was still over 5 deg off the aim.
+fn aim_from_bank(bank0: f32, right_deg: f32, up_deg: f32, secs: f32) -> (f32, usize, f32, f32, f32, f32) {
     use skies_core::control::FlightControl;
     use skies_core::glam::{Quat, Vec3};
     use skies_core::params::AircraftParams;
@@ -288,14 +295,26 @@ fn aim_step(right_deg: f32, up_deg: f32, secs: f32) -> (f32, usize, f32, f32, f3
     for _ in 0..120 {
         world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, level, dt));
     }
+    if bank0 != 0.0 {
+        let mut stick = pilot;
+        stick.roll = bank0.signum();
+        while world.aircraft.tele.bank.abs() < bank0.abs() - 8.0 && world.time < 30.0 {
+            let path = world.aircraft.vel.normalize();
+            world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &stick, path, dt));
+        }
+    }
     let side = level.cross(Vec3::Y).normalize();
     let aim = (Quat::from_rotation_y(-right_deg.to_radians()) * (Quat::from_axis_angle(side, up_deg.to_radians()) * level)).normalize();
     let (mut max_bank, mut wobble, mut min_nz, mut max_nz, mut last) = (0f32, 0, 9f32, -9f32, 0f32);
+    let mut min_bank_far: f32 = 180.0;
     for _ in 0..(secs * 60.0) as usize {
         world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, aim, dt));
         let a = &world.aircraft;
         assert!(a.crashed.is_none(), "crashed");
         max_bank = max_bank.max(a.tele.bank.abs());
+        if a.vel.normalize().angle_between(aim).to_degrees() > 5.0 {
+            min_bank_far = min_bank_far.min(a.tele.bank.abs());
+        }
         min_nz = min_nz.min(a.tele.nz);
         max_nz = max_nz.max(a.tele.nz);
         let p = a.roll_rate().to_degrees();
@@ -307,7 +326,7 @@ fn aim_step(right_deg: f32, up_deg: f32, secs: f32) -> (f32, usize, f32, f32, f3
         }
     }
     let err = world.aircraft.vel.normalize().angle_between(aim).to_degrees();
-    (max_bank, wobble, min_nz, max_nz, err)
+    (max_bank, wobble, min_nz, max_nz, err, min_bank_far)
 }
 
 /// Arcade mouse aim: a target below the nose is reached by pushing over with the wings level
@@ -333,4 +352,16 @@ fn instructor_small_corrections_are_calm() {
     assert!(bank < 5.0 && wobble <= 1, "3 deg up: bank {bank:.0}, {wobble} reversals");
     assert!(min_nz > 0.5 && max_nz < 2.5, "3 deg up: G {min_nz:.1}..{max_nz:.1}");
     assert!(err < 1.5, "3 deg up: {err:.1} deg off after 6 s");
+}
+
+/// Already rolled (or upside down) when the aim goes below the nose: the turn goes through
+/// the current roll and pulls, instead of rolling back upright to push over.
+#[test]
+fn instructor_turns_through_the_current_roll() {
+    for bank0 in [90.0, 175.0] {
+        let (_, _, _, max_nz, err, min_bank) = aim_from_bank(bank0, 0.0, -45.0, 12.0);
+        assert!(min_bank > 60.0, "banked {bank0}: rolled back to {min_bank:.0} deg before reaching the aim");
+        assert!(max_nz > 4.0, "banked {bank0}: didn't pull ({max_nz:.1} g)");
+        assert!(err < 2.0, "banked {bank0}: {err:.1} deg off after 12 s");
+    }
 }

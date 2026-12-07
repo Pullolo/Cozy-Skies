@@ -224,8 +224,9 @@ pub enum AimPoint {
 /// Mouse-aim flight instructor: flies the aircraft towards a world direction using only the
 /// stick and rudder, arcade style: banks only as far as the turn needs (rudder for small
 /// sideways offsets), rolls then pulls for big turns, pushes over with the wings level for a
-/// target below the nose, and shapes the load so nothing porpoises. On the ground it steers
-/// with the rudder / nose wheel and lifts the nose when the target is above the horizon.
+/// target below the nose from level flight (but pulls through a roll the player is already
+/// in), and shapes the load so nothing porpoises. On the ground it steers with the rudder /
+/// nose wheel and lifts the nose when the target is above the horizon.
 #[derive(Clone, Debug)]
 pub struct Instructor {
     pub aim: AimPoint,
@@ -341,26 +342,28 @@ impl Instructor {
         let path_up = side.cross(u);
         let up_cur = (a.up() - u * u.dot(a.up())).normalize_or(path_up);
         let l_dir = lift_perp.dot(side).atan2(lift_perp.dot(path_up));
-        // Bank to point the lift that way, but no further than 135 deg; for a target (nearly)
-        // straight below push over with the wings level instead of rolling inverted; and
-        // only a little bank for a small sideways offset (the rudder trims those out)
-        if self.push {
-            if l_dir.abs() < 120f32.to_radians() || ang > 80f32.to_radians() {
-                self.push = false;
-            }
-        } else if l_dir.abs() > 150f32.to_radians() && ang < 70f32.to_radians() {
-            self.push = true;
-        }
-        let lat = target.dot(side).atan2(target.dot(u).max(1e-3)).abs();
-        let bank_cap = (lat * 7.0).clamp(0.0, 135f32.to_radians());
-        let phi_d = if self.push { l_dir - l_dir.signum() * std::f32::consts::PI } else { l_dir }.clamp(-bank_cap, bank_cap);
+        // Bank to point the lift that way, turning through the roll the aircraft is already
+        // in: of pulling (lift at the turn, up to 9 g) and pushing (lift away from it, wings
+        // level-ish), take the one that needs the least rolling, pulling unless pushing saves
+        // a lot. So from about wings level a target below is pushed to (no half roll to pull
+        // down inverted), but banked or inverted the turn pulls through the current roll (a
+        // split-S when upside down). Only a little bank for a small sideways offset from the
+        // vertical (the rudder trims those out), and not past 135 deg unless already there.
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+        let wrap = |x: f32| if x > PI { x - TAU } else if x < -PI { x + TAU } else { x };
         let phi = up_cur.dot(side).atan2(up_cur.dot(path_up));
-        let mut phi_err = phi_d - phi;
-        if phi_err > std::f32::consts::PI {
-            phi_err -= std::f32::consts::TAU;
-        } else if phi_err < -std::f32::consts::PI {
-            phi_err += std::f32::consts::TAU;
-        }
+        let pull_roll = wrap(l_dir - phi).abs();
+        let push_roll = wrap(l_dir + PI - phi).abs();
+        let (margin, max_ang, max_phi) = if self.push { (70f32, 80f32, 110f32) } else { (100.0, 70.0, 90.0) };
+        self.push = ang < max_ang.to_radians() && phi.abs() < max_phi.to_radians() && push_roll + margin.to_radians() < pull_roll;
+        let lat = target.dot(side).atan2(target.dot(u).max(1e-3)).abs();
+        let lat_cap = (lat * 7.0).min(FRAC_PI_2);
+        let raw = if self.push { wrap(l_dir + PI) } else { l_dir };
+        // (deviation from the nearer of wings level / upside down)
+        let dev = if raw.abs() <= FRAC_PI_2 { raw.clamp(-lat_cap, lat_cap) } else { raw.signum() * (PI - (PI - raw.abs()).min(lat_cap)) };
+        let cap = if self.push { 135f32.to_radians() } else { 135f32.to_radians().max(phi.abs()) };
+        let phi_d = dev.clamp(-cap, cap);
+        let mut phi_err = wrap(phi_d - phi);
         // half a turn away (upside down after a loop): pick a way round and keep it
         if phi_err.abs() > 2.6 {
             if self.roll_dir == 0.0 {

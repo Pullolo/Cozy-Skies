@@ -103,9 +103,17 @@ limit and were resumed after the reset.
     offsets need little bank. The turn is sized to the lift the jet can actually make (G
     limit, alpha limit at this speed), so a hard "level" turn banks to where the lift still
     holds the weight and doesn't sink.
-  - **Push mode:** a target (nearly) straight below is reached by pushing over with the
-    wings level, down to -2.2 g (red-out starts at -3), with hysteresis so it doesn't
-    dither; sideways components then bank the other way, as negative lift needs.
+  - **Push or pull, by the roll already flown:** of pulling (lift at the turn, up to 9 g)
+    and pushing (lift away from it), the instructor takes the one that needs the least
+    rolling from the current bank, pulling unless pushing saves over 100° of roll, and
+    pushing only from within 90° of wings level. So from level flight a target below is
+    reached by pushing over with the wings level, down to -2.2 g (red-out starts at -3);
+    but once the player has rolled (A/D) or is upside down, the turn goes through that
+    roll and pulls, a split-S when inverted, and the jet rolls upright once on the aim.
+    The first version pushed for any target below whatever the bank, and rolled a banked
+    jet back upright first (asked for: "when I roll and point down it should do the most
+    optimal turn in the current roll"). Hysteresis keeps it from dithering; sideways
+    components bank the other way when pushing, as negative lift needs.
   - **Rudder** yaws small sideways offsets (under ~8°) out without banking.
   - **Pitch** commands the path rate from the angle between aim and flight path in the
     body's pitch plane, with anticipation of the path's turn rate (0.4 s) and the alpha rate
@@ -183,8 +191,11 @@ Other checks:
   on the aim in 1.5 s; 3° up in 0.8 s at 0.9 to 1.8 g with wings level; 10°, 30° and 60°
   down with the wings level (0° bank) at -1.6 to -2.4 g, on the aim in 1.9, 4.0 and 8.1 s;
   90° right banks 82° at 5.7 g and is there in 7.3 s. At 1000 km/h the same turns pull
-  8.6 g and the worst push (a diagonal) touches -3.0 g. The tests check no flip on dives
-  (bank under 15°, above -3 g) and calm small corrections.
+  8.6 g and the worst push (a diagonal) touches -3.0 g. Banked 60° or 90°, or inverted,
+  with the aim 45° down: it keeps the roll, pulls about 6 g and is on the aim in about 4 s
+  (pushing from level takes about 6 s for the same dive). The tests check no flip on dives
+  from level (bank under 15°, above -3 g), calm small corrections, and the turn through the
+  current roll (bank stays over 60° until near the aim, over 4 g).
 
 ## What works weakly
 

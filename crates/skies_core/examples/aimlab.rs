@@ -20,6 +20,8 @@ fn dir(fwd: Vec3, right_deg: f32, up_deg: f32) -> Vec3 {
 
 struct Out {
     max_bank: f32,
+    /// least |bank| once the aim moved (did it roll back upright?)
+    min_bank: f32,
     wobble: usize,
     t_within2: f32,
     t_nose2: f32,
@@ -31,8 +33,9 @@ struct Out {
     crashed: bool,
 }
 
-/// `still`: when the aim stops moving (reach time and overshoot are measured from then)
-fn run(kmh: f32, secs: f32, still: f32, aim_at: impl Fn(f32, Vec3) -> Vec3) -> Out {
+/// `still`: when the aim stops moving (reach time and overshoot are measured from then).
+/// `bank0`: first roll to this bank with the stick (as with A/D), then let go
+fn run(kmh: f32, secs: f32, still: f32, bank0: f32, aim_at: impl Fn(f32, Vec3) -> Vec3) -> Out {
     let mut world = World::new(lab::flat_terrain(), AircraftParams::default(), Spawn::Air { dist: 0.0, height: 4000.0, speed: kmh / 3.6 });
     world.aircraft.controls.gear_down = false;
     let mut pilot = world.aircraft.controls;
@@ -46,7 +49,15 @@ fn run(kmh: f32, secs: f32, still: f32, aim_at: impl Fn(f32, Vec3) -> Vec3) -> O
     for _ in 0..120 {
         world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, level, dt));
     }
-    let mut o = Out { max_bank: 0.0, wobble: 0, t_within2: f32::NAN, t_nose2: f32::NAN, overshoot: 0.0, final_err: 0.0, min_nz: 9.0, max_nz: -9.0, speed_end: 0.0, crashed: false };
+    if bank0 != 0.0 {
+        let mut stick = pilot;
+        stick.roll = bank0.signum();
+        while world.aircraft.tele.bank.abs() < bank0.abs() - 8.0 && world.time < 30.0 {
+            let path = world.aircraft.vel.normalize();
+            world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &stick, path, dt));
+        }
+    }
+    let mut o = Out { max_bank: 0.0, min_bank: 180.0, wobble: 0, t_within2: f32::NAN, t_nose2: f32::NAN, overshoot: 0.0, final_err: 0.0, min_nz: 9.0, max_nz: -9.0, speed_end: 0.0, crashed: false };
     let mut last_sign = 0.0f32;
     let mut reached = false;
     let mut nose_reached = false;
@@ -61,6 +72,10 @@ fn run(kmh: f32, secs: f32, still: f32, aim_at: impl Fn(f32, Vec3) -> Vec3) -> O
             break;
         }
         o.max_bank = o.max_bank.max(a.tele.bank.abs());
+        o.min_bank = o.min_bank.min(a.tele.bank.abs());
+        if std::env::var("AIMLAB_TRACE").is_ok() && i % 6 == 0 {
+            println!("  t {t:.1} bank {:+.0} pitch {:+.0} nz {:+.1} err {:.1}", a.tele.bank, a.tele.pitch, a.tele.nz, a.vel.normalize().angle_between(aim).to_degrees());
+        }
         o.min_nz = o.min_nz.min(a.tele.nz);
         o.max_nz = o.max_nz.max(a.tele.nz);
         // roll-rate reversals above 8 deg/s: wobble
@@ -95,7 +110,7 @@ fn run(kmh: f32, secs: f32, still: f32, aim_at: impl Fn(f32, Vec3) -> Vec3) -> O
 fn main() {
     let kmh: f32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(650.0);
     println!("start {kmh} km/h at 4000 m, throttle 85 %");
-    println!("{:<26} {:>8} {:>6} {:>7} {:>8} {:>9} {:>8} {:>6} {:>6} {:>6}", "scenario", "maxbank", "wobble", "nose<2", "path<2", "overshoot", "final", "minG", "maxG", "km/h");
+    println!("{:<26} {:>8} {:>7} {:>6} {:>7} {:>8} {:>9} {:>8} {:>6} {:>6} {:>6}", "scenario", "maxbank", "minbank", "wobble", "nose<2", "path<2", "overshoot", "final", "minG", "maxG", "km/h");
     let steps: &[(&str, f32, f32, f32)] = &[
         ("3 deg right", 3.0, 0.0, 8.0),
         ("3 deg up", 0.0, 3.0, 8.0),
@@ -111,21 +126,26 @@ fn main() {
     ];
     let pr = |name: &str, o: &Out| {
         println!(
-            "{:<26} {:>8.0} {:>6} {:>7.1} {:>8.1} {:>9.1} {:>8.1} {:>6.1} {:>6.1} {:>6.0}{}",
-            name, o.max_bank, o.wobble, o.t_nose2, o.t_within2, o.overshoot, o.final_err, o.min_nz, o.max_nz, o.speed_end,
+            "{:<26} {:>8.0} {:>7.0} {:>6} {:>7.1} {:>8.1} {:>9.1} {:>8.1} {:>6.1} {:>6.1} {:>6.0}{}",
+            name, o.max_bank, o.min_bank, o.wobble, o.t_nose2, o.t_within2, o.overshoot, o.final_err, o.min_nz, o.max_nz, o.speed_end,
             if o.crashed { "  CRASHED" } else { "" }
         )
     };
     for &(name, r, u, secs) in steps {
-        let o = run(kmh, secs, 0.0, |_, f| dir(f, r, u));
+        let o = run(kmh, secs, 0.0, 0.0, |_, f| dir(f, r, u));
         pr(name, &o);
     }
     // mouse sweeps: the aim moves at a steady rate for a while, then stops
     for (name, rate_r, rate_u, dur) in [("sweep right 20/s 2s", 20.0, 0.0, 2.0), ("sweep down 15/s 2s", 0.0, -15.0, 2.0), ("sweep right 60/s 1.5s", 60.0, 0.0, 1.5), ("sweep up+right", 25.0, 15.0, 2.0)] {
-        let o = run(kmh, dur + 8.0, dur, move |t, f| {
+        let o = run(kmh, dur + 8.0, dur, 0.0, move |t, f| {
             let k = t.min(dur);
             dir(f, rate_r * k, rate_u * k)
         });
+        pr(name, &o);
+    }
+    // rolled first (stick), then the aim goes below: the turn should go through the roll
+    for (name, bank0, r, u) in [("bank 60R, 45 down", 60.0, 0.0, -45.0), ("bank 90R, 45 down", 90.0, 0.0, -45.0), ("bank 90R, 30dn 30L", 90.0, -30.0, -30.0), ("inverted, 45 down", 175.0, 0.0, -45.0), ("inverted, 10 down", 175.0, 0.0, -10.0), ("inverted, level", 175.0, 0.0, 0.0), ("bank 20R, 45 down", 20.0, 0.0, -45.0)] {
+        let o = run(kmh, 15.0, 0.0, bank0, move |_, f| dir(f, r, u));
         pr(name, &o);
     }
 }

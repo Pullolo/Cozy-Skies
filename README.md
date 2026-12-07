@@ -77,7 +77,8 @@ and the jet lifts off around 280–300 km/h. Press G to raise the gear and F twi
 
 **Turning:** put the aim where you want to go. The instructor flies there arcade style: small
 corrections with a little bank and rudder, big turns rolled and pulled, and targets below the
-nose by pushing over with the wings level (no flipping upside down to dive). At low speed it
+nose by pushing over with the wings level (no flipping upside down to dive). If you've
+already rolled (A/D) or are upside down, it turns through that roll and pulls instead. At low speed it
 won't let the aim pull you into a stall-climb. The limiter keeps you under 9 g and 24° angle
 of attack. Hard turns bleed speed, so add power. With the
 limiter off (L) you can stall the wing or pull past 9 g: the screen greys out and, held long
