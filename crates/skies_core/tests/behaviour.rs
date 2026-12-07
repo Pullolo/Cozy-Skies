@@ -341,17 +341,19 @@ fn instructor_dives_without_flipping() {
     }
 }
 
-/// Small corrections are calm: a few degrees sideways or up don't bank the wings far or rock
-/// them, and pitch corrections don't porpoise.
+/// Small corrections are quick and calm: a few degrees sideways is one smooth bank and back
+/// (no rocking) and on the aim within about 2 s; pitch corrections don't porpoise.
 #[test]
-fn instructor_small_corrections_are_calm() {
-    let (bank, wobble, _, _, err) = aim_step(3.0, 0.0, 6.0);
-    assert!(bank < 30.0 && wobble <= 1, "3 deg right: bank {bank:.0}, {wobble} reversals");
-    assert!(err < 1.5, "3 deg right: {err:.1} deg off after 6 s");
-    let (bank, wobble, min_nz, max_nz, err) = aim_step(0.0, 3.0, 6.0);
+fn instructor_small_corrections_are_quick_and_calm() {
+    let (bank, wobble, _, _, err) = aim_step(3.0, 0.0, 3.0);
+    assert!(bank < 40.0 && wobble <= 1, "3 deg right: bank {bank:.0}, {wobble} reversals");
+    assert!(err < 0.6, "3 deg right: {err:.2} deg off after 3 s");
+    let (_, _, _, _, err) = aim_step(-1.0, 0.0, 1.5);
+    assert!(err < 0.6, "1 deg left: {err:.2} deg off after 1.5 s");
+    let (bank, wobble, min_nz, max_nz, err) = aim_step(0.0, 3.0, 3.0);
     assert!(bank < 5.0 && wobble <= 1, "3 deg up: bank {bank:.0}, {wobble} reversals");
     assert!(min_nz > 0.5 && max_nz < 2.5, "3 deg up: G {min_nz:.1}..{max_nz:.1}");
-    assert!(err < 1.5, "3 deg up: {err:.1} deg off after 6 s");
+    assert!(err < 0.6, "3 deg up: {err:.2} deg off after 3 s");
 }
 
 /// Already rolled (or upside down) when the aim goes below the nose: the turn goes through
@@ -363,5 +365,41 @@ fn instructor_turns_through_the_current_roll() {
         assert!(min_bank > 60.0, "banked {bank0}: rolled back to {min_bank:.0} deg before reaching the aim");
         assert!(max_nz > 4.0, "banked {bank0}: didn't pull ({max_nz:.1} g)");
         assert!(err < 2.0, "banked {bank0}: {err:.1} deg off after 12 s");
+    }
+}
+
+/// A steadily moving aim (the mouse dragged at 5 deg/s) is followed closely: the aim's motion
+/// is fed forward, so the flight path leads it instead of trailing far behind.
+#[test]
+fn instructor_follows_a_moving_aim() {
+    use skies_core::control::FlightControl;
+    use skies_core::glam::{Quat, Vec3};
+    use skies_core::params::AircraftParams;
+    use skies_core::sim::{Spawn, World};
+
+    for (right, up, max_lag) in [(5.0f32, 0.0f32, 4.0f32), (0.0, 5.0, 1.5)] {
+        let mut world = World::new(lab::flat_terrain(), AircraftParams::default(), Spawn::Air { dist: 0.0, height: 4000.0, speed: 650.0 / 3.6 });
+        world.aircraft.controls.gear_down = false;
+        let mut pilot = world.aircraft.controls;
+        pilot.gear_down = false;
+        pilot.throttle = 0.85;
+        let mut fc = FlightControl::default();
+        fc.reset(&world.aircraft);
+        let fwd = world.aircraft.forward();
+        let level = Vec3::new(fwd.x, 0.0, fwd.z).normalize();
+        for _ in 0..120 {
+            world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, level, dt));
+        }
+        let side = level.cross(Vec3::Y).normalize();
+        let mut worst: f32 = 0.0;
+        for i in 0..(5 * 60) {
+            let t = i as f32 / 60.0;
+            let aim = (Quat::from_rotation_y(-(right * t).to_radians()) * (Quat::from_axis_angle(side, (up * t).to_radians()) * level)).normalize();
+            world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, aim, dt));
+            if t > 2.0 {
+                worst = worst.max(world.aircraft.vel.normalize().angle_between(aim).to_degrees());
+            }
+        }
+        assert!(worst < max_lag, "aim moving {right} right / {up} up deg/s: path up to {worst:.1} deg behind");
     }
 }

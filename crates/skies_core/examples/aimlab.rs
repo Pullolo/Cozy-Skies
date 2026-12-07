@@ -24,6 +24,12 @@ struct Out {
     min_bank: f32,
     wobble: usize,
     t_within2: f32,
+    /// first time within 0.5 deg (from `still`), and the worst error after that
+    t_fine: f32,
+    fine_drift: f32,
+    /// RMS / worst path error from 1 s on (tracking a moving aim)
+    rms: f32,
+    max_track: f32,
     t_nose2: f32,
     overshoot: f32,
     final_err: f32,
@@ -57,9 +63,11 @@ fn run(kmh: f32, secs: f32, still: f32, bank0: f32, aim_at: impl Fn(f32, Vec3) -
             world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &stick, path, dt));
         }
     }
-    let mut o = Out { max_bank: 0.0, min_bank: 180.0, wobble: 0, t_within2: f32::NAN, t_nose2: f32::NAN, overshoot: 0.0, final_err: 0.0, min_nz: 9.0, max_nz: -9.0, speed_end: 0.0, crashed: false };
+    let mut o = Out { max_bank: 0.0, min_bank: 180.0, wobble: 0, t_within2: f32::NAN, t_fine: f32::NAN, fine_drift: 0.0, rms: 0.0, max_track: 0.0, t_nose2: f32::NAN, overshoot: 0.0, final_err: 0.0, min_nz: 9.0, max_nz: -9.0, speed_end: 0.0, crashed: false };
     let mut last_sign = 0.0f32;
     let mut reached = false;
+    let mut fine = false;
+    let (mut sq, mut cnt) = (0.0f32, 0usize);
     let mut nose_reached = false;
     let n = (secs * 60.0) as usize;
     for i in 0..n {
@@ -98,12 +106,25 @@ fn run(kmh: f32, secs: f32, still: f32, bank0: f32, aim_at: impl Fn(f32, Vec3) -
             reached = true;
             o.t_within2 = t - still;
         }
+        if !fine && t >= still && err < 0.5 {
+            fine = true;
+            o.t_fine = t - still;
+        }
+        if fine {
+            o.fine_drift = o.fine_drift.max(err);
+        }
+        if t >= 1.0 {
+            sq += err * err;
+            cnt += 1;
+            o.max_track = o.max_track.max(err);
+        }
         if reached {
             o.overshoot = o.overshoot.max(err);
         }
         o.final_err = err;
     }
     o.speed_end = world.aircraft.tele.ias * 3.6;
+    o.rms = (sq / cnt.max(1) as f32).sqrt();
     o
 }
 
@@ -147,5 +168,30 @@ fn main() {
     for (name, bank0, r, u) in [("bank 60R, 45 down", 60.0, 0.0, -45.0), ("bank 90R, 45 down", 90.0, 0.0, -45.0), ("bank 90R, 30dn 30L", 90.0, -30.0, -30.0), ("inverted, 45 down", 175.0, 0.0, -45.0), ("inverted, 10 down", 175.0, 0.0, -10.0), ("inverted, level", 175.0, 0.0, 0.0), ("bank 20R, 45 down", 20.0, 0.0, -45.0)] {
         let o = run(kmh, 15.0, 0.0, bank0, move |_, f| dir(f, r, u));
         pr(name, &o);
+    }
+    // precision: small steps (time to within 0.5 deg, worst drift after) and tracking a
+    // moving aim (RMS and worst path error from 1 s on)
+    println!();
+    println!("{:<26} {:>8} {:>7} {:>7} {:>7} {:>8} {:>6} {:>6} {:>6}", "precision", "t<0.5", "drift", "rms", "maxerr", "maxbank", "wobble", "minG", "maxG");
+    let pp = |name: &str, o: &Out| {
+        println!(
+            "{:<26} {:>8.2} {:>7.2} {:>7.2} {:>7.2} {:>8.0} {:>6} {:>6.1} {:>6.1}",
+            name, o.t_fine, o.fine_drift, o.rms, o.max_track, o.max_bank, o.wobble, o.min_nz, o.max_nz
+        )
+    };
+    for (name, r, u) in [("1 right", 1.0, 0.0), ("2 right", 2.0, 0.0), ("5 right", 5.0, 0.0), ("1 up", 0.0, 1.0), ("2 down", 0.0, -2.0), ("2 right 2 up", 2.0, 2.0), ("5 left 3 down", -5.0, -3.0)] {
+        let o = run(kmh, 6.0, 0.0, 0.0, move |_, f| dir(f, r, u));
+        pp(name, &o);
+    }
+    for (name, ar, au, hz) in [("weave L/R 4deg 0.25Hz", 4.0, 0.0, 0.25), ("weave U/D 3deg 0.25Hz", 0.0, 3.0, 0.25), ("circle 3deg 0.2Hz", 3.0, 3.0, 0.2), ("weave L/R 10deg 0.15Hz", 10.0, 0.0, 0.15)] {
+        let o = run(kmh, 12.0, 0.0, 0.0, move |t, f| {
+            let w = std::f32::consts::TAU * hz * t;
+            dir(f, ar * w.sin(), au * (if ar != 0.0 && au != 0.0 { w.cos() - 1.0 } else { w.sin() }))
+        });
+        pp(name, &o);
+    }
+    for (name, rr, ru) in [("ramp right 5/s", 5.0, 0.0), ("ramp right 15/s", 15.0, 0.0), ("ramp up 5/s", 0.0, 5.0)] {
+        let o = run(kmh, 6.0, 0.0, 0.0, move |t, f| dir(f, rr * t, ru * t));
+        pp(name, &o);
     }
 }

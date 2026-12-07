@@ -560,6 +560,8 @@ pub fn stall(altitude: f32) -> Run {
     lab.lim.enabled = true;
     lab.inst.reset(&lab.world.aircraft);
     let mut recovered: Option<f32> = None;
+    // (a fixed heading: an aim that turns with the aircraft would feed its own yaw back)
+    let h = lab.ac().tele.heading;
     lab.run_for(30.0, |l| {
         let dt = l.t - t1;
         l.c.throttle = 1.0;
@@ -568,7 +570,6 @@ pub fn stall(altitude: f32) -> Run {
             l.c.pitch = -0.2;
             l.c.roll = (-l.ac().tele.bank * 0.03).clamp(-1.0, 1.0);
         } else {
-            let h = l.ac().tele.heading;
             let d = direction_for(l.ac(), h, l.ac().pos.y + 2000.0);
             l.fly(d);
         }

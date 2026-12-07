@@ -30,7 +30,9 @@ still weak, and what I would tune next.
   surfaces. Holding a stick key in instructor mode takes over that axis.
 - **Flight lab and tests:** `examples/flightlab.rs` runs the scenarios headless, printing
   metrics, text plots and CSV. `examples/aimlab.rs` measures the mouse-aim feel (bank,
-  wobble, time to the aim, overshoot, G) for aim steps and sweeps. `tests/behaviour.rs` checks the brief's behaviour goals plus
+  wobble, time to the aim, overshoot, G) for aim steps, sweeps, starts from a bank, and
+  precision (time to within 0.5°, tracking weaves and ramps; `AIMLAB_TRACE=1` prints a time
+  series). `tests/behaviour.rs` checks the brief's behaviour goals plus
   landing, crashes, stall speed, top speed, the limiter, the instructor and the target
   aircraft.
 - **Game:** chase camera (follows the aim in instructor mode, lags the aircraft in manual
@@ -114,7 +116,20 @@ limit and were resumed after the reset.
     jet back upright first (asked for: "when I roll and point down it should do the most
     optimal turn in the current roll"). Hysteresis keeps it from dithering; sideways
     components bank the other way when pushing, as negative lift needs.
-  - **Rudder** yaws small sideways offsets (under ~8°) out without banking.
+  - **Small corrections fly like an autopilot** (asked for: "precise steering and
+    manoeuvres are hard"). Below about 12° off the aim (fully by 24°) the sideways error
+    sets a bank (lateral acceleration against gravity, at most 12° of bank per degree off)
+    and the vertical error the load, and the load the bank needs is fed forward. Before,
+    everything went through the lift direction, whose bank for small offsets had to be
+    capped hard to stop rocking, so a 2° correction took 3.5 s. Upside down with the target
+    below it does the same about the inverted attitude while it pulls, and rolls upright
+    once on the aim (flying on inverted would need negative G, which reverses the steering).
+  - **The aim's motion is fed forward:** the instructor estimates how fast the mouse moves
+    the aim (filtered, 0.08 s; jumps ignored; at most 0.5 rad/s) and turns the path with
+    it, so a moving aim is led instead of chased (5°/s: 7° behind before, about 3° now;
+    vertically 4.4° → 0.8°). While the stick overrides an axis the aim follows the flight
+    path, so the estimate is dropped then (it would feed the aircraft's own turn back).
+  - **Rudder** yaws small sideways offsets (under ~8°) out as well.
   - **Pitch** commands the path rate from the angle between aim and flight path in the
     body's pitch plane, with anticipation of the path's turn rate (0.4 s) and the alpha rate
     (0.15 s). Commanding from the nose porpoised (the nose arrives before the path), and
@@ -191,11 +206,14 @@ Other checks:
   on the aim in 1.5 s; 3° up in 0.8 s at 0.9 to 1.8 g with wings level; 10°, 30° and 60°
   down with the wings level (0° bank) at -1.6 to -2.4 g, on the aim in 1.9, 4.0 and 8.1 s;
   90° right banks 82° at 5.7 g and is there in 7.3 s. At 1000 km/h the same turns pull
-  8.6 g and the worst push (a diagonal) touches -3.0 g. Banked 60° or 90°, or inverted,
+  8.6 g and the worst push (a diagonal) touches -3.0 g. Precision: 1° sideways is within
+  0.5° in 1.0 s (16° of bank), 2° in 1.8 s, 5° in 2.9 s, 1° up in 0.7 s; dragging the aim at
+  5°/s the path follows about 3° behind sideways and under 1° vertically. Banked 60° or 90°, or inverted,
   with the aim 45° down: it keeps the roll, pulls about 6 g and is on the aim in about 4 s
   (pushing from level takes about 6 s for the same dive). The tests check no flip on dives
   from level (bank under 15°, above -3 g), calm small corrections, and the turn through the
-  current roll (bank stays over 60° until near the aim, over 4 g).
+  current roll (bank stays over 60° until near the aim, over 4 g), and following a moving
+  aim (5°/s: under 4° behind sideways, 1.5° vertically).
 
 ## What works weakly
 

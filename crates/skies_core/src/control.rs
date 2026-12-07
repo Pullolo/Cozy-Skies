@@ -22,6 +22,20 @@ const ARCADE_PUSH_G: f32 = -2.2;
 /// Instructor pitch anticipation (s): of the flight path's turn rate and of the alpha rate
 const TAU_PATH: f32 = 0.4;
 const TAU_ALPHA: f32 = 0.15;
+/// Aim motion feed-forward: filter time constant (s) and largest rate used (rad/s)
+const AIM_RATE_TAU: f32 = 0.08;
+const AIM_RATE_MAX: f32 = 0.5;
+/// Below about this angle off (rad) the instructor steers by small corrections (sideways
+/// error -> bank, vertical -> load), above twice it by the lift direction
+const SMALL_ANG: f32 = 0.21;
+/// Small corrections: path turn rate per rad of sideways error (1/s)
+const K_LAT: f32 = 1.8;
+/// ... and anticipation of the path's sideways swing (s)
+const TAU_LAT: f32 = 0.3;
+/// ... and at most this much bank per unit of sideways error
+const LAT_BANK: f32 = 12.0;
+/// Roll-rate command per rad of bank error (1/s)
+const ROLL_K: f32 = 4.0;
 /// Fastest change of the instructor's load-factor command (g/s)
 const G_ONSET: f32 = 6.0;
 /// ... and back towards 1 g
@@ -236,6 +250,12 @@ pub struct Instructor {
     roll_dir: f32,
     /// Pushing over (target below the nose): negative lift at it instead of rolling over
     push: bool,
+    /// Small corrections flown upside down (pulling towards a target below while inverted)
+    inv: bool,
+    /// Last target and its filtered angular velocity (rad/s, world): the mouse's motion,
+    /// fed forward so a moving aim is led rather than chased
+    prev_target: Vec3,
+    aim_w: Vec3,
     /// Smoothed airborne factor (0 = on wheels)
     air: f32,
     /// Last commanded load factor (telemetry / tests)
@@ -250,7 +270,7 @@ pub struct Instructor {
 
 impl Default for Instructor {
     fn default() -> Self {
-        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, roll_dir: 0.0, push: false, air: 0.0, n_cmd: 1.0, max_g: f32::INFINITY, ground_i: 0.0, map: StaticMap::default() }
+        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, roll_dir: 0.0, push: false, inv: false, prev_target: Vec3::ZERO, aim_w: Vec3::ZERO, air: 0.0, n_cmd: 1.0, max_g: f32::INFINITY, ground_i: 0.0, map: StaticMap::default() }
     }
 }
 
@@ -260,6 +280,9 @@ impl Instructor {
         self.ground_i = 0.0;
         self.roll_dir = 0.0;
         self.push = false;
+        self.inv = false;
+        self.prev_target = Vec3::ZERO;
+        self.aim_w = Vec3::ZERO;
         self.air = if a.tele.on_ground || a.wheels.iter().any(|w| w.contact) { 0.0 } else { 1.0 };
         self.n_cmd = 1.0;
     }
@@ -301,8 +324,9 @@ impl Instructor {
         // ---------------------------------------------------------------- flight
         // Arcade mouse aim (War Thunder style): bank to point the lift where the turn towards
         // the target wants it (pushing over instead of rolling inverted for a target below),
-        // and point the nose at the target with a pitch-rate command. Small offsets get
-        // little bank and are trimmed out with the rudder, so the wings stay calm.
+        // and point the nose at the target with a pitch-rate command. Small offsets are flown
+        // like an autopilot (sideways error -> bank, vertical -> load), and the aim's own
+        // motion is fed forward so a moving aim is led rather than chased.
         // low-speed protection (arcade): the slower the jet, the less steeply the instructor
         // lets it climb (from any angle at 450 km/h to 5 deg down at 230 km/h), so it never
         // hangs on the edge of a stall, and doesn't over-rotate after takeoff
@@ -314,6 +338,16 @@ impl Instructor {
         } else {
             target
         };
+        // how fast the aim moves (the mouse updates once a frame and the instructor runs at
+        // the physics rate: filtered; a jump, like a reset, is not a rate)
+        if self.prev_target != Vec3::ZERO && dt > 0.0 {
+            let cr = self.prev_target.cross(target);
+            let step = cr.length().atan2(self.prev_target.dot(target));
+            let w_inst = if step < 0.15 { cr.normalize_or_zero() * (step / dt) } else { Vec3::ZERO };
+            self.aim_w += (w_inst - self.aim_w) * (1.0 - (-dt / AIM_RATE_TAU).exp());
+        }
+        self.prev_target = target;
+        let aim_w = self.aim_w.clamp_length_max(AIM_RATE_MAX) * self.air;
         let p = &a.params;
         let vv = v.max(40.0);
         let u = match self.aim {
@@ -335,11 +369,15 @@ impl Instructor {
         let n_avail = self.map.max_load(a, p.limit_alpha, t.qbar).min(p.limit_g).min(self.max_g).max(1.05);
         let ey = e_hat.y * GRAVITY;
         let a_max = -ey + (ey * ey + (n_avail * n_avail - 1.0) * GRAVITY * GRAVITY).max(0.0).sqrt();
-        let w_des = (ang * 1.4).min(0.7);
-        let lift = e_hat * (w_des * vv).min(a_max) + Vec3::Y * GRAVITY;
-        let lift_perp = lift - u * u.dot(lift);
         let side = u.cross(Vec3::Y).normalize_or(a.right());
         let path_up = side.cross(u);
+        // the path's turn: towards the target, plus the aim's own motion (feed-forward)
+        let w_ff = aim_w.cross(target);
+        let w_ff = w_ff - u * u.dot(w_ff);
+        let w_des = (ang * 1.4).min(0.7);
+        let turn = (e_hat * w_des + w_ff) * vv;
+        let lift = turn.clamp_length_max(a_max) + Vec3::Y * GRAVITY;
+        let lift_perp = lift - u * u.dot(lift);
         let up_cur = (a.up() - u * u.dot(a.up())).normalize_or(path_up);
         let l_dir = lift_perp.dot(side).atan2(lift_perp.dot(path_up));
         // Bank to point the lift that way, turning through the roll the aircraft is already
@@ -362,7 +400,36 @@ impl Instructor {
         // (deviation from the nearer of wings level / upside down)
         let dev = if raw.abs() <= FRAC_PI_2 { raw.clamp(-lat_cap, lat_cap) } else { raw.signum() * (PI - (PI - raw.abs()).min(lat_cap)) };
         let cap = if self.push { 135f32.to_radians() } else { 135f32.to_radians().max(phi.abs()) };
-        let phi_d = dev.clamp(-cap, cap);
+        let phi_big = dev.clamp(-cap, cap);
+        // Small corrections (precise flying): steer like an autopilot instead, the sideways
+        // error and the aim's sideways motion setting a bank (lateral acceleration against
+        // gravity) and the pitch loop below taking the vertical part, so a few degrees off
+        // never asks for a lift direction far from straight up. Upside down with the target
+        // below (pulling, as into a split-S), the same about the inverted attitude.
+        let lat_e = target.dot(side).atan2(target.dot(u));
+        let ver_e = target.dot(path_up).atan2(target.dot(u));
+        let a_side_max = GRAVITY * (n_avail * n_avail - 1.0).max(0.0).sqrt();
+        // (anticipating the path's sideways swing beyond the aim's, as in pitch)
+        let lat_rate = t.nz * GRAVITY * up_cur.dot(side) / vv;
+        let lat_e_ant = lat_e - (lat_rate - w_ff.dot(side)) * TAU_LAT;
+        // (the error alone banks a few degrees per degree off, so small corrections stay
+        // calm; the aim's motion may bank as far as following it takes)
+        let a_err_max = GRAVITY * (lat_e.abs() * LAT_BANK).min(1.4).tan();
+        let a_err = (vv * lat_e_ant * K_LAT).clamp(-a_err_max, a_err_max);
+        let a_side = (a_err + vv * w_ff.dot(side)).clamp(-a_side_max, a_side_max);
+        // (only while still pulling down towards it: on the aim it rolls upright, as flying
+        // straight inverted would need negative G, which reverses the sideways steering)
+        if self.inv {
+            if phi.abs() < 70f32.to_radians() || ver_e > -0.2f32.to_radians() {
+                self.inv = false;
+            }
+        } else if phi.abs() > 110f32.to_radians() && ver_e < -1f32.to_radians() {
+            self.inv = true;
+        }
+        let b = a_side.atan2(GRAVITY).clamp(-80f32.to_radians(), 80f32.to_radians());
+        let phi_small = if self.inv { wrap(PI - b) } else { b };
+        let big = smoothstep(SMALL_ANG, 2.0 * SMALL_ANG, ang);
+        let phi_d = wrap(phi_small + big * wrap(phi_big - phi_small));
         let mut phi_err = wrap(phi_d - phi);
         // half a turn away (upside down after a loop): pick a way round and keep it
         if phi_err.abs() > 2.6 {
@@ -377,7 +444,7 @@ impl Instructor {
         let vertical = smoothstep(0.85, 0.97, u.y.abs());
         phi_err *= 1.0 - vertical;
         let p_max = 3.5;
-        let p_des = (phi_err * 3.0).clamp(-p_max, p_max);
+        let p_des = (phi_err * ROLL_K).clamp(-p_max, p_max);
         let roll_sched = (V_REF / v.max(40.0)).clamp(0.5, 3.0);
         let f_roll = ((p_des - a.roll_rate()) * 0.55 * roll_sched).clamp(-1.0, 1.0);
         // pitch: turn the flight path towards the target in the aircraft's own pitch plane (the
@@ -385,7 +452,10 @@ impl Instructor {
         // becomes a load factor; the nose leads the path as the angle of attack builds, so it
         // answers at once.
         self.map.update(a);
-        let n_base = up_cur.dot(Vec3::Y).clamp(-1.0, 1.0);
+        // the load that holds the weight, plus (small corrections) the load the commanded
+        // sideways turn needs in the current bank, fed forward
+        let small = 1.0 - big;
+        let n_base = up_cur.dot(Vec3::Y).clamp(-1.0, 1.0) + small * a_side * side.dot(up_cur) / GRAVITY;
         let tb = a.rot.inverse() * target;
         let vb = a.rot.inverse() * a.vel.normalize_or(fwd);
         let mut theta = tb.y.atan2(-tb.z) - vb.y.atan2(-vb.z);
@@ -396,17 +466,23 @@ impl Instructor {
         }
         // straight behind: keep pulling over the top rather than pushing
         let theta = if tb.z > 0.0 && theta < -std::f32::consts::FRAC_PI_2 { theta + std::f32::consts::TAU } else { theta };
+        // small corrections: only the vertical error, as seen in the pitch plane (the
+        // sideways part is the bank's job, its load already fed forward)
+        let theta = small * ver_e * up_cur.dot(path_up) + big * theta;
         // anticipation: the path keeps swinging for a moment after the command eases (the
         // load factor lags the stick, and alpha still building adds more): aim off what it
         // will still turn by, so it settles without bouncing
+        // (the aim's own pitch-plane motion is fed forward, and the anticipation only counts
+        // the path rate beyond it)
+        let q_ff = aim_w.dot(a.right());
         let gamma_dot = (t.nz - n_base) * GRAVITY / vv;
         let alpha_dot = a.pitch_rate() - gamma_dot;
-        let theta = theta - gamma_dot * TAU_PATH - alpha_dot * TAU_ALPHA;
+        let theta = theta - (gamma_dot - q_ff) * TAU_PATH - alpha_dot * TAU_ALPHA;
         let k_q = 1.6 + 0.6 * smoothstep(90.0, 200.0, v);
         // roll, then pull: while the wings are still far from the bank they're rolling to, the
         // pitch command fades to the 1 g line (no push into a turn about to become a pull)
         let align = 1.0 - smoothstep(25f32.to_radians(), 70f32.to_radians(), phi_err.abs());
-        let q_cmd = (theta * k_q).clamp(-0.8, 0.8) * align;
+        let q_cmd = (theta * k_q + q_ff).clamp(-0.8, 0.8) * align;
         let mut n_des = n_base + q_cmd * vv / GRAVITY;
         n_des = n_des.clamp(ARCADE_PUSH_G, (p.limit_g + 2.5).min(self.max_g));
         // G onset shaping: away from the 1 g line the command moves at most G_ONSET g/s, so a
@@ -460,6 +536,12 @@ impl Instructor {
 }
 
 impl Instructor {
+    /// Drop the aim-motion estimate (the aim is following the aircraft, not the player)
+    pub fn forget_aim_motion(&mut self) {
+        self.prev_target = Vec3::ZERO;
+        self.aim_w = Vec3::ZERO;
+    }
+
     /// Tell the instructor the limiter changed its pitch command by `delta` (stick units), so
     /// its integrator doesn't wind up against the limit (back-calculation)
     pub fn limited(&mut self, delta: f32) {
@@ -513,9 +595,14 @@ impl FlightControl {
         let mut pitch_override = false;
         if instructor {
             let pitch_i = self.inst.pitch_i;
-            self.inst.update(a, aim, &mut c, dt);
             pitch_override = pilot.pitch.abs() > 0.02;
             let roll_override = pilot.roll.abs() > 0.02;
+            if pitch_override || roll_override {
+                // the aim then follows the flight path: its motion is the aircraft's own,
+                // not the player's, and must not be fed forward
+                self.inst.forget_aim_motion();
+            }
+            self.inst.update(a, aim, &mut c, dt);
             if pitch_override {
                 c.pitch = pilot.pitch;
                 self.inst.pitch_i = pitch_i;
