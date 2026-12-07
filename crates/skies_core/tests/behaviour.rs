@@ -219,7 +219,7 @@ fn traffic_flies_its_circuit() {
 }
 
 /// Fly-by-wire roll: full stick gives about the same roll rate from medium to high speed (the
-/// raw surfaces roll about 180 deg/s at 600 km/h and over 350 at 1200), all the airframe has
+/// raw surfaces roll about 260 deg/s at 600 km/h and over 450 at 1200), all the airframe has
 /// when slow, and a centred stick holds the bank.
 #[test]
 fn fly_by_wire_roll_is_even_and_holds_the_bank() {
@@ -402,4 +402,50 @@ fn instructor_follows_a_moving_aim() {
         }
         assert!(worst < max_lag, "aim moving {right} right / {up} up deg/s: path up to {worst:.1} deg behind");
     }
+}
+
+/// Turns chain together: flicked hard right, then hard left while the first turn is still
+/// pulling, the jet unloads, rolls and starts the new turn within about a second, without
+/// pushing negative G (a reversal rolls and pulls; it doesn't push on the old bank).
+#[test]
+fn instructor_reverses_a_turn_quickly() {
+    use skies_core::control::FlightControl;
+    use skies_core::glam::{Quat, Vec3};
+    use skies_core::params::AircraftParams;
+    use skies_core::sim::{Spawn, World};
+
+    let mut world = World::new(lab::flat_terrain(), AircraftParams::default(), Spawn::Air { dist: 0.0, height: 4000.0, speed: 650.0 / 3.6 });
+    world.aircraft.controls.gear_down = false;
+    let mut pilot = world.aircraft.controls;
+    pilot.gear_down = false;
+    pilot.throttle = 0.85;
+    let mut fc = FlightControl::default();
+    fc.reset(&world.aircraft);
+    let fwd = world.aircraft.forward();
+    let level = Vec3::new(fwd.x, 0.0, fwd.z).normalize();
+    for _ in 0..120 {
+        world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, level, dt));
+    }
+    let heading = |deg: f32| Quat::from_rotation_y(-deg.to_radians()) * level;
+    let mut min_nz: f32 = 9.0;
+    let mut prev = world.aircraft.vel.normalize();
+    let mut bite = f32::NAN;
+    for i in 0..(5 * 60) {
+        let t = i as f32 / 60.0;
+        let aim = if t < 1.5 { heading(60.0) } else { heading(-60.0) };
+        world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, aim, dt));
+        let a = &world.aircraft;
+        let u = a.vel.normalize();
+        // turning left (towards the new aim) at 3 deg/s or more
+        let left_rate = (u - prev).dot(Vec3::Y.cross(u).normalize()) * 60.0;
+        prev = u;
+        if t >= 1.5 {
+            min_nz = min_nz.min(a.tele.nz);
+            if bite.is_nan() && left_rate > 3f32.to_radians() {
+                bite = t - 1.5;
+            }
+        }
+    }
+    assert!(bite < 1.3, "the new turn took {bite:.2} s to bite");
+    assert!(min_nz > -2.0, "pushed {min_nz:.1} g in the reversal");
 }

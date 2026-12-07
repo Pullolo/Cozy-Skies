@@ -130,6 +130,24 @@ limit and were resumed after the reset.
     vertically 4.4° → 0.8°). While the stick overrides an axis the aim follows the flight
     path, so the estimate is dropped then (it would feed the aircraft's own turn back).
   - **Rudder** yaws small sideways offsets (under ~8°) out as well.
+  - **Turns chain** (asked for: "sudden turns don't chain together, I want to switch
+    directions quickly"). Measured with flick-then-flick scenarios in `aimlab`, a reversal
+    (hard right, then hard left mid-turn) took 1.25 s to start turning the new way and
+    often pushed -3.4 g: banked right, with the aim now on the left, rolling back to push
+    on negative lift needed less roll than rolling over to pull. Fixes: push mode only for
+    a target below (the lift the turn wants points down); the G command never asks past
+    what the jet can pull now (it used to ask 9.8 g against the limiter's 5.7, so the
+    unload waited for the command to come down, and the integrator wound up into a
+    negative-G dip); the instructor's roll uses the fly-by-wire roll feed-forward, with
+    anticipation of the roll still to come so a quick bank stops where it should; the pull
+    fades in with how far the lift already points the right way (a cosine, instead of
+    waiting until the roll is nearly done), and G builds at 10 g/s (12 g/s back towards 1 g);
+    the flaperon and stabilator actuators are quicker (200°/s and 120°/s, were 80 and 60:
+    a full aileron reversal took half a second before the roll even started) and the roll
+    authority higher (flaperon 0.16 → 0.22, differential stabilator 5° → 7°), as roll is
+    slow while pulling G. Now a reversal at 650 km/h bites in 1.0 s with no negative-G
+    push (0.7 s at 1000 km/h); at 450 km/h and 4000 m the jet can only pull about 3 g,
+    so turns there stay slow.
   - **Pitch** commands the path rate from the angle between aim and flight path in the
     body's pitch plane, with anticipation of the path's turn rate (0.4 s) and the alpha rate
     (0.15 s). Commanding from the nose porpoised (the nose arrives before the path), and
@@ -153,10 +171,10 @@ limit and were resumed after the reset.
   wound up or limit-cycled in hard turns.
 - **The limiter applies in manual mode too** (switchable with L), as on a fly-by-wire jet.
 - **Roll is a fly-by-wire rate command** when the stick or A/D keys fly roll: full stick asks
-  for 200°/s, and a feed-forward from the airframe's roll response (about 1.15°/s per m/s of
+  for 200°/s, and a feed-forward from the airframe's roll response (about 1.6°/s per m/s of
   airspeed at full deflection) plus a proportional term delivers it. The raw surfaces roll
-  90°/s at 300 km/h but over 350°/s at 1200 km/h, which made keyboard roll sluggish when slow
-  and twitchy when fast. A centred stick now holds the bank. Below flying speed, on the ground
+  about 130°/s at 300 km/h but over 450°/s at 1200 km/h, which made keyboard roll sluggish
+  when slow and twitchy when fast. A centred stick now holds the bank. Below flying speed, on the ground
   and with L off it is direct.
 - **Mouse aim like a modern flight game:** the mouse turns a world-fixed aim direction and
   the chase camera looks along it (instead of a cursor on the screen, which would turn
@@ -190,7 +208,7 @@ Other checks:
 
 - 1 g stall speed: 216 km/h clean (static polar 219), 211 km/h in landing configuration.
 - Top speed at 300 m with full afterburner: 1295 km/h, Mach 1.08.
-- Roll rate at 600 km/h: 182°/s.
+- Roll rate at 600 km/h (raw surfaces, limiter off): 263°/s.
 - Landing: an approach at 285 km/h touches down at 271 km/h with 1.4 m/s sink, 490 m past
   the threshold, and stops in 850 m.
 - A 2 m/s touchdown is fine; at 6 m/s, or with the gear up, it is a crash.
@@ -198,8 +216,8 @@ Other checks:
   above the ground, under 6 g.
 - In the game, `SKIES_AUTO=land` flies the approach spawn through the normal instructor
   path: touchdown on the centre line at about 260 km/h, then braking to a stop.
-- Fly-by-wire roll at full stick: 122°/s at 450 km/h (all the airframe has), 190°/s at
-  650 km/h, 210°/s at 1100 km/h; with the stick centred the bank drifts under 2.5° in 2 s.
+- Fly-by-wire roll at full stick: 174°/s at 450 km/h (all the airframe has), 206°/s at
+  650 km/h, 209°/s at 1100 km/h; with the stick centred the bank drifts under 2.5° in 2 s.
 - The instructor reaches an aim 90° to the side and 10° up within 20 s, holding it within
   3° with the wings level; stick input takes over the pitch axis.
 - Mouse aim (`aimlab`, 650 km/h, 4000 m): 3° right banks 17° with no wobble and the path is
@@ -213,7 +231,8 @@ Other checks:
   (pushing from level takes about 6 s for the same dive). The tests check no flip on dives
   from level (bank under 15°, above -3 g), calm small corrections, and the turn through the
   current roll (bank stays over 60° until near the aim, over 4 g), and following a moving
-  aim (5°/s: under 4° behind sideways, 1.5° vertically).
+  aim (5°/s: under 4° behind sideways, 1.5° vertically), and a quick reversal (the new turn
+  bites within 1.3 s, never below -2 g).
 
 ## What works weakly
 

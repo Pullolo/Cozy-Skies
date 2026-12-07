@@ -24,6 +24,10 @@ struct Out {
     min_bank: f32,
     wobble: usize,
     t_within2: f32,
+    /// from `still`: first time the path turns towards the aim at 3 deg/s or more, and the
+    /// first time it is within 10 deg
+    t_bite: f32,
+    t10: f32,
     /// first time within 0.5 deg (from `still`), and the worst error after that
     t_fine: f32,
     fine_drift: f32,
@@ -63,9 +67,10 @@ fn run(kmh: f32, secs: f32, still: f32, bank0: f32, aim_at: impl Fn(f32, Vec3) -
             world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &stick, path, dt));
         }
     }
-    let mut o = Out { max_bank: 0.0, min_bank: 180.0, wobble: 0, t_within2: f32::NAN, t_fine: f32::NAN, fine_drift: 0.0, rms: 0.0, max_track: 0.0, t_nose2: f32::NAN, overshoot: 0.0, final_err: 0.0, min_nz: 9.0, max_nz: -9.0, speed_end: 0.0, crashed: false };
+    let mut o = Out { max_bank: 0.0, min_bank: 180.0, wobble: 0, t_within2: f32::NAN, t_bite: f32::NAN, t10: f32::NAN, t_fine: f32::NAN, fine_drift: 0.0, rms: 0.0, max_track: 0.0, t_nose2: f32::NAN, overshoot: 0.0, final_err: 0.0, min_nz: 9.0, max_nz: -9.0, speed_end: 0.0, crashed: false };
     let mut last_sign = 0.0f32;
     let mut reached = false;
+    let mut prev_u = world.aircraft.vel.normalize();
     let mut fine = false;
     let (mut sq, mut cnt) = (0.0f32, 0usize);
     let mut nose_reached = false;
@@ -81,8 +86,8 @@ fn run(kmh: f32, secs: f32, still: f32, bank0: f32, aim_at: impl Fn(f32, Vec3) -
         }
         o.max_bank = o.max_bank.max(a.tele.bank.abs());
         o.min_bank = o.min_bank.min(a.tele.bank.abs());
-        if std::env::var("AIMLAB_TRACE").is_ok() && i % 6 == 0 {
-            println!("  t {t:.1} bank {:+.0} pitch {:+.0} nz {:+.1} err {:.1}", a.tele.bank, a.tele.pitch, a.tele.nz, a.vel.normalize().angle_between(aim).to_degrees());
+        if std::env::var("AIMLAB_TRACE").is_ok() && i % 3 == 0 {
+            println!("  t {t:.1} bank {:+.0} p {:+.0} ail {:+.2} pitch {:+.0} nz {:+.1} ncmd {:+.1} err {:.1}", a.tele.bank, a.roll_rate().to_degrees(), a.controls.roll, a.tele.pitch, a.tele.nz, fc.inst.n_cmd, a.vel.normalize().angle_between(aim).to_degrees());
         }
         o.min_nz = o.min_nz.min(a.tele.nz);
         o.max_nz = o.max_nz.max(a.tele.nz);
@@ -96,6 +101,16 @@ fn run(kmh: f32, secs: f32, still: f32, bank0: f32, aim_at: impl Fn(f32, Vec3) -
             last_sign = s;
         }
         let err = a.vel.normalize().angle_between(aim).to_degrees();
+        let u = a.vel.normalize();
+        let e_dir = (aim - u * u.dot(aim)).normalize_or_zero();
+        let toward = (u - prev_u).dot(e_dir) * 60.0;
+        prev_u = u;
+        if o.t_bite.is_nan() && t >= still && toward > 3f32.to_radians() {
+            o.t_bite = t - still;
+        }
+        if o.t10.is_nan() && t >= still && err < 10.0 {
+            o.t10 = t - still;
+        }
         // the nose, less its 1 g angle of attack (where the gun points in steady flight)
         let nose = a.forward().angle_between(aim).to_degrees();
         if !nose_reached && t >= still && (nose - a.tele.alpha.to_degrees()).abs() < 2.0 {
@@ -193,5 +208,43 @@ fn main() {
     for (name, rr, ru) in [("ramp right 5/s", 5.0, 0.0), ("ramp right 15/s", 15.0, 0.0), ("ramp up 5/s", 0.0, 5.0)] {
         let o = run(kmh, 6.0, 0.0, 0.0, move |t, f| dir(f, rr * t, ru * t));
         pp(name, &o);
+    }
+    // chained turns: the aim flicked (over 0.15 s, like a fast mouse) one way, then the
+    // other way while the first turn is still going. Times from the second flick.
+    println!();
+    println!("{:<30} {:>6} {:>6} {:>7} {:>8} {:>6} {:>6} {:>6} {:>6}", "chain (from 2nd flick)", "bite", "t<10", "path<2", "maxbank", "wobble", "minG", "maxG", "km/h");
+    let pc = |name: &str, o: &Out| {
+        println!(
+            "{:<30} {:>6.2} {:>6.2} {:>7.2} {:>8.0} {:>6} {:>6.1} {:>6.1} {:>6.0}{}",
+            name, o.t_bite, o.t10, o.t_within2, o.max_bank, o.wobble, o.min_nz, o.max_nz, o.speed_end,
+            if o.crashed { "  CRASHED" } else { "" }
+        )
+    };
+    // heading / elevation (deg, from the start) through a list of (time, right, up) flicks
+    fn path_of(t: f32, steps: &[(f32, f32, f32)]) -> (f32, f32) {
+        let (mut r, mut u) = (0.0, 0.0);
+        for &(t0, r1, u1) in steps {
+            let k = ((t - t0) / 0.15).clamp(0.0, 1.0);
+            r += (r1 - r) * k;
+            u += (u1 - u) * k;
+        }
+        (r, u)
+    }
+    type Chain<'a> = (&'a str, &'a [(f32, f32, f32)], f32);
+    let chains: &[Chain] = &[
+        ("R60, then L60 at 1.5 s", &[(0.0, 60.0, 0.0), (1.5, -60.0, 0.0)], 1.5),
+        ("R60, then L60 at 3 s", &[(0.0, 60.0, 0.0), (3.0, -60.0, 0.0)], 3.0),
+        ("R30, then L30 at 1 s", &[(0.0, 30.0, 0.0), (1.0, -30.0, 0.0)], 1.0),
+        ("R90, then up 45 at 2 s", &[(0.0, 90.0, 0.0), (2.0, 40.0, 45.0)], 2.0),
+        ("R45, then down 30 at 2 s", &[(0.0, 45.0, 0.0), (2.0, 30.0, -30.0)], 2.0),
+        ("L45 then R45 then L45 (2 s)", &[(0.0, -45.0, 0.0), (2.0, 45.0, 0.0), (4.0, -45.0, 0.0)], 4.0),
+    ];
+    for &(name, steps, still) in chains {
+        let steps = steps.to_vec();
+        let o = run(kmh, still + 10.0, still + 0.15, 0.0, move |t, f| {
+            let (r, u) = path_of(t, &steps);
+            dir(f, r, u)
+        });
+        pc(name, &o);
     }
 }

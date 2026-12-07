@@ -221,6 +221,7 @@ impl Lab {
     /// Fly towards `target` (world direction) with the instructor and the limiter
     pub fn fly(&mut self, target: Vec3) {
         let mut c = self.c;
+        self.inst.limits = self.lim.enabled;
         self.inst.update(&self.world.aircraft, target, &mut c, DT);
         let want = c.pitch + c.pitch_trim;
         let got = self.lim.apply(&self.world.aircraft, want, DT);

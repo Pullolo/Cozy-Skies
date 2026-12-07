@@ -81,7 +81,8 @@ nose by pushing over with the wings level (no flipping upside down to dive). If 
 already rolled (A/D) or are upside down, it turns through that roll and pulls instead. Small
 corrections are flown precisely (a degree or two lands within half a degree in about a
 second), and when you drag the mouse steadily the jet follows the movement rather than
-lagging behind it. At low speed it
+lagging behind it. Flick the aim the other way mid-turn and the jet unloads, rolls and pulls
+into the new turn within about a second. At low speed it
 won't let the aim pull you into a stall-climb. The limiter keeps you under 9 g and 24° angle
 of attack. Hard turns bleed speed, so add power. With the
 limiter off (L) you can stall the wing or pull past 9 g: the screen greys out and, held long

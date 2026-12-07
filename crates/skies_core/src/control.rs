@@ -15,7 +15,7 @@ const V_REF: f32 = 150.0;
 /// deflection and per m/s of indicated airspeed (flight lab: about 1.15 deg/s per m/s), and
 /// the proportional gain on the roll-rate error
 const ROLL_RATE_MAX: f32 = 200.0 * std::f32::consts::PI / 180.0;
-const ROLL_GAIN: f32 = 0.020;
+const ROLL_GAIN: f32 = 0.028;
 const ROLL_P: f32 = 1.5;
 /// Most negative load factor the arcade instructor pushes to (a target below the nose)
 const ARCADE_PUSH_G: f32 = -2.2;
@@ -36,10 +36,12 @@ const TAU_LAT: f32 = 0.3;
 const LAT_BANK: f32 = 12.0;
 /// Roll-rate command per rad of bank error (1/s)
 const ROLL_K: f32 = 4.0;
+/// ... and anticipation of the roll still to come (s)
+const TAU_ROLL: f32 = 0.14;
 /// Fastest change of the instructor's load-factor command (g/s)
-const G_ONSET: f32 = 6.0;
+const G_ONSET: f32 = 10.0;
 /// ... and back towards 1 g
-const G_RELEASE: f32 = 20.0;
+const G_RELEASE: f32 = 12.0;
 
 /// The aircraft's quasi-static pitch map (lift and trim stick against angle of attack) for
 /// the current flap setting, tabulated from `Aircraft::static_aero` and rebuilt when the flaps
@@ -263,6 +265,9 @@ pub struct Instructor {
     /// Most load factor the instructor asks for (AI traffic flies gently; the player gets the
     /// airframe's limit)
     pub max_g: f32,
+    /// The fly-by-wire limits are on: ask for no more load than they allow (with them off
+    /// the instructor pulls past the limits, and the aircraft can over-G and stall)
+    pub limits: bool,
     /// Rotation integrator on the ground
     ground_i: f32,
     map: StaticMap,
@@ -270,7 +275,7 @@ pub struct Instructor {
 
 impl Default for Instructor {
     fn default() -> Self {
-        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, roll_dir: 0.0, push: false, inv: false, prev_target: Vec3::ZERO, aim_w: Vec3::ZERO, air: 0.0, n_cmd: 1.0, max_g: f32::INFINITY, ground_i: 0.0, map: StaticMap::default() }
+        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, roll_dir: 0.0, push: false, inv: false, prev_target: Vec3::ZERO, aim_w: Vec3::ZERO, air: 0.0, n_cmd: 1.0, max_g: f32::INFINITY, limits: true, ground_i: 0.0, map: StaticMap::default() }
     }
 }
 
@@ -392,8 +397,14 @@ impl Instructor {
         let phi = up_cur.dot(side).atan2(up_cur.dot(path_up));
         let pull_roll = wrap(l_dir - phi).abs();
         let push_roll = wrap(l_dir + PI - phi).abs();
-        let (margin, max_ang, max_phi) = if self.push { (70f32, 80f32, 110f32) } else { (100.0, 70.0, 90.0) };
-        self.push = ang < max_ang.to_radians() && phi.abs() < max_phi.to_radians() && push_roll + margin.to_radians() < pull_roll;
+        // (pushing is for a target below: the lift the turn wants points down; a sideways
+        // reversal - banked one way, the aim flicked to the other side - rolls and pulls,
+        // never pushes on negative G)
+        let (margin, max_ang, max_phi, min_ldir) = if self.push { (70f32, 80f32, 110f32, 110f32) } else { (100.0, 70.0, 90.0, 135.0) };
+        self.push = ang < max_ang.to_radians()
+            && phi.abs() < max_phi.to_radians()
+            && l_dir.abs() > min_ldir.to_radians()
+            && push_roll + margin.to_radians() < pull_roll;
         let lat = target.dot(side).atan2(target.dot(u).max(1e-3)).abs();
         let lat_cap = (lat * 7.0).min(FRAC_PI_2);
         let raw = if self.push { wrap(l_dir + PI) } else { l_dir };
@@ -444,9 +455,17 @@ impl Instructor {
         let vertical = smoothstep(0.85, 0.97, u.y.abs());
         phi_err *= 1.0 - vertical;
         let p_max = 3.5;
-        let p_des = (phi_err * ROLL_K).clamp(-p_max, p_max);
+        // (aiming off what the current roll rate will still carry it, so a quick bank stops
+        // where it should instead of overshooting)
+        let p_des = ((phi_err - a.roll_rate() * TAU_ROLL) * ROLL_K).clamp(-p_max, p_max);
+        // roll-rate loop with the same feed-forward as the fly-by-wire roll (the airframe's
+        // roll response grows with airspeed), so the instructor rolls as briskly as the
+        // player's stick does; plain rate feedback below flying speed
         let roll_sched = (V_REF / v.max(40.0)).clamp(0.5, 3.0);
-        let f_roll = ((p_des - a.roll_rate()) * 0.55 * roll_sched).clamp(-1.0, 1.0);
+        let f_roll_slow = (p_des - a.roll_rate()) * 0.55 * roll_sched;
+        let f_roll_ff = (p_des + ROLL_P * (p_des - a.roll_rate())) / (ROLL_GAIN * t.ias.max(20.0));
+        let fbw_k = smoothstep(35.0, 60.0, t.ias);
+        let f_roll = (f_roll_slow + (f_roll_ff - f_roll_slow) * fbw_k).clamp(-1.0, 1.0);
         // pitch: turn the flight path towards the target in the aircraft's own pitch plane (the
         // same whether pulling or pushing). A path-rate command proportional to the angle
         // becomes a load factor; the nose leads the path as the angle of attack builds, so it
@@ -481,10 +500,15 @@ impl Instructor {
         let k_q = 1.6 + 0.6 * smoothstep(90.0, 200.0, v);
         // roll, then pull: while the wings are still far from the bank they're rolling to, the
         // pitch command fades to the 1 g line (no push into a turn about to become a pull)
-        let align = 1.0 - smoothstep(25f32.to_radians(), 70f32.to_radians(), phi_err.abs());
+        // (by how far the lift already points the right way, so a reversal starts pulling
+        // as soon as the wings are past level, not only once the roll is done)
+        let align = phi_err.cos().max(0.0).powf(1.5);
         let q_cmd = (theta * k_q + q_ff).clamp(-0.8, 0.8) * align;
         let mut n_des = n_base + q_cmd * vv / GRAVITY;
-        n_des = n_des.clamp(ARCADE_PUSH_G, (p.limit_g + 2.5).min(self.max_g));
+        // (no more than the aircraft can pull now: asking past the G / alpha limit only fights
+        // the limiter, winds up the integrator and delays the unload when the aim moves on)
+        let n_cap = if self.limits { n_avail + 0.3 } else { p.limit_g + 2.5 };
+        n_des = n_des.clamp(ARCADE_PUSH_G, n_cap.min(self.max_g));
         // G onset shaping: away from the 1 g line the command moves at most G_ONSET g/s, so a
         // big aim step ramps the load in instead of kicking the short period (which overshoots
         // by a third); unloading back towards it is quick, so the path doesn't sail past
@@ -514,7 +538,7 @@ impl Instructor {
         // next manoeuvre; the feed-forward carries the steady state)
         self.pitch_i = (self.pitch_i * (1.0 - 0.5 * dt) + n_err * 0.05 * sched.min(2.0) * dt).clamp(-0.5, 0.5);
         let q_corr = q_des - a.pitch_rate();
-        let f_pitch = (stick_ff + self.pitch_i + n_err * 0.01 * sched.min(2.0) + q_corr * 0.5 * sched.clamp(0.5, 2.0)).clamp(-1.0, 1.0);
+        let f_pitch = (stick_ff + self.pitch_i + n_err * 0.01 * sched.min(2.0) + q_corr * 0.8 * sched.clamp(0.5, 2.0)).clamp(-1.0, 1.0);
         // rudder: coordinate (kill sideslip) and damp yaw; small sideways offsets are yawed
         // out with the rudder instead of banking for them
         let yaw_err = tb.x.atan2(-tb.z);
@@ -602,6 +626,7 @@ impl FlightControl {
                 // not the player's, and must not be fed forward
                 self.inst.forget_aim_motion();
             }
+            self.inst.limits = self.lim.enabled;
             self.inst.update(a, aim, &mut c, dt);
             if pitch_override {
                 c.pitch = pilot.pitch;
