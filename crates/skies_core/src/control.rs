@@ -17,6 +17,15 @@ const V_REF: f32 = 150.0;
 const ROLL_RATE_MAX: f32 = 200.0 * std::f32::consts::PI / 180.0;
 const ROLL_GAIN: f32 = 0.020;
 const ROLL_P: f32 = 1.5;
+/// Most negative load factor the arcade instructor pushes to (a target below the nose)
+const ARCADE_PUSH_G: f32 = -2.2;
+/// Instructor pitch anticipation (s): of the flight path's turn rate and of the alpha rate
+const TAU_PATH: f32 = 0.4;
+const TAU_ALPHA: f32 = 0.15;
+/// Fastest change of the instructor's load-factor command (g/s)
+const G_ONSET: f32 = 6.0;
+/// ... and back towards 1 g
+const G_RELEASE: f32 = 20.0;
 
 /// The aircraft's quasi-static pitch map (lift and trim stick against angle of attack) for
 /// the current flap setting, tabulated from `Aircraft::static_aero` and rebuilt when the flaps
@@ -59,6 +68,16 @@ impl StaticMap {
         let zero = ((0.0 - Self::A0) / Self::STEP) as usize;
         self.i_max = (zero..Self::N).max_by(|&x, &y| self.lift[x].total_cmp(&self.lift[y])).unwrap_or(Self::N - 1);
         self.i_min = (0..=zero).min_by(|&x, &y| self.lift[x].total_cmp(&self.lift[y])).unwrap_or(0);
+    }
+
+    /// Most load factor the lift can carry at dynamic pressure `qbar` without going past
+    /// `alpha_lim`
+    pub fn max_load(&self, a: &Aircraft, alpha_lim: f32, qbar: f32) -> f32 {
+        let x = ((alpha_lim - Self::A0) / Self::STEP).clamp(0.0, self.i_max as f32);
+        let i = (x as usize).min(Self::N - 2);
+        let f = x - i as f32;
+        let lift = self.lift[i] * (1.0 - f) + self.lift[i + 1] * f;
+        lift * qbar / (a.params.mass * GRAVITY)
     }
 
     /// Angle of attack of maximum lift
@@ -203,21 +222,26 @@ pub enum AimPoint {
 }
 
 /// Mouse-aim flight instructor: flies the aircraft towards a world direction using only the
-/// stick and rudder. Rolls to put the target above the canopy and pulls (or pushes gently for
-/// small corrections below the nose), levels the wings when the target is close to the nose,
-/// coordinates with the rudder. On the ground it steers with the rudder / nose wheel and lifts
-/// the nose when the target is above the horizon.
+/// stick and rudder, arcade style: banks only as far as the turn needs (rudder for small
+/// sideways offsets), rolls then pulls for big turns, pushes over with the wings level for a
+/// target below the nose, and shapes the load so nothing porpoises. On the ground it steers
+/// with the rudder / nose wheel and lifts the nose when the target is above the horizon.
 #[derive(Clone, Debug)]
 pub struct Instructor {
     pub aim: AimPoint,
     /// Pitch integrator (stick)
     pub pitch_i: f32,
-    /// Pushing over (target below the nose, close): aim negative lift at it
+    /// Way round for a half-turn roll (0 = none chosen), so it doesn't dither
+    roll_dir: f32,
+    /// Pushing over (target below the nose): negative lift at it instead of rolling over
     push: bool,
     /// Smoothed airborne factor (0 = on wheels)
     air: f32,
     /// Last commanded load factor (telemetry / tests)
     pub n_cmd: f32,
+    /// Most load factor the instructor asks for (AI traffic flies gently; the player gets the
+    /// airframe's limit)
+    pub max_g: f32,
     /// Rotation integrator on the ground
     ground_i: f32,
     map: StaticMap,
@@ -225,7 +249,7 @@ pub struct Instructor {
 
 impl Default for Instructor {
     fn default() -> Self {
-        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, push: false, air: 0.0, n_cmd: 1.0, ground_i: 0.0, map: StaticMap::default() }
+        Instructor { aim: AimPoint::FlightPath, pitch_i: 0.0, roll_dir: 0.0, push: false, air: 0.0, n_cmd: 1.0, max_g: f32::INFINITY, ground_i: 0.0, map: StaticMap::default() }
     }
 }
 
@@ -233,6 +257,7 @@ impl Instructor {
     pub fn reset(&mut self, a: &Aircraft) {
         self.pitch_i = 0.0;
         self.ground_i = 0.0;
+        self.roll_dir = 0.0;
         self.push = false;
         self.air = if a.tele.on_ground || a.wheels.iter().any(|w| w.contact) { 0.0 } else { 1.0 };
         self.n_cmd = 1.0;
@@ -273,11 +298,23 @@ impl Instructor {
         let g_roll = (-t.bank.to_radians() * 2.0 + a.roll_rate() * -0.3).clamp(-1.0, 1.0);
 
         // ---------------------------------------------------------------- flight
-        // Acceleration command: turn the aim axis (velocity vector or nose) towards the target
-        // at a rate proportional to the angle, add what gravity needs, and fly the resulting
-        // lift vector: roll it into place, then pull it as a load factor. Level turns come out
-        // coordinated, and near the target the wings level by themselves.
+        // Arcade mouse aim (War Thunder style): bank to point the lift where the turn towards
+        // the target wants it (pushing over instead of rolling inverted for a target below),
+        // and point the nose at the target with a pitch-rate command. Small offsets get
+        // little bank and are trimmed out with the rudder, so the wings stay calm.
+        // low-speed protection (arcade): the slower the jet, the less steeply the instructor
+        // lets it climb (from any angle at 450 km/h to 5 deg down at 230 km/h), so it never
+        // hangs on the edge of a stall, and doesn't over-rotate after takeoff
+        let max_el = (-5f32 + 95.0 * smoothstep(230.0, 450.0, t.ias * 3.6)).to_radians();
+        let el = target.y.clamp(-1.0, 1.0).asin();
+        let target = if el > max_el && self.air > 0.5 {
+            let flat = Vec3::new(target.x, 0.0, target.z).normalize_or(flat_f);
+            flat * max_el.cos() + Vec3::Y * max_el.sin()
+        } else {
+            target
+        };
         let p = &a.params;
+        let vv = v.max(40.0);
         let u = match self.aim {
             AimPoint::FlightPath if v > 20.0 => a.vel.normalize_or(fwd),
             _ => fwd,
@@ -286,65 +323,125 @@ impl Instructor {
         // (atan2 keeps small angles accurate; acos near 1 does not)
         let ang = u.cross(target).length().atan2(cosang);
         let e = target - u * cosang;
-        let e_hat = if e.length() > 1e-5 {
-            e.normalize()
-        } else {
-            // target straight behind: turn the way the lift already points
-            a.up()
-        };
-        // path-turn gain: brisk at speed, gentler when slow (the flight path answers slower)
-        let k_path = 0.9 + 0.7 * smoothstep(90.0, 200.0, v);
-        let w_des = (ang * k_path).min(0.75);
-        let vv = v.max(40.0);
-        let a_des = e_hat * (w_des * vv);
-        let lift = a_des + Vec3::Y * GRAVITY;
+        let e_hat = if e.length() > 1e-5 { e.normalize() } else { (a.up() - u * u.dot(a.up())).normalize_or(Vec3::Y) };
+        // the lift the turn towards the target wants (turning the path at a rate proportional
+        // to the angle, plus holding up the weight), in the path frame: `side` horizontal to
+        // the right of the path, `path_up` above it
+        // The bank comes from the lift the aircraft can actually make (G limit, alpha limit
+        // at this speed): asking for more than that would bank past the angle where the lift
+        // still holds the weight, and a "level" hard turn would sink.
+        self.map.update(a);
+        let n_avail = self.map.max_load(a, p.limit_alpha, t.qbar).min(p.limit_g).min(self.max_g).max(1.05);
+        let ey = e_hat.y * GRAVITY;
+        let a_max = -ey + (ey * ey + (n_avail * n_avail - 1.0) * GRAVITY * GRAVITY).max(0.0).sqrt();
+        let w_des = (ang * 1.4).min(0.7);
+        let lift = e_hat * (w_des * vv).min(a_max) + Vec3::Y * GRAVITY;
         let lift_perp = lift - u * u.dot(lift);
-        let n_mag = lift_perp.length() / GRAVITY;
-        let up_cur = a.up() - u * u.dot(a.up());
-        let up_cur = up_cur.normalize_or(Vec3::Y);
-        let mut des_up = if n_mag > 0.05 { lift_perp / (n_mag * GRAVITY) } else { up_cur };
-        let mut n_des = n_mag;
-        // signed roll angle from the current lift direction to the desired one
-        let roll_to = |d: Vec3| up_cur.cross(d).dot(u).atan2(up_cur.dot(d));
-        let mut phi_err = roll_to(des_up);
-        // pushing over instead of rolling inverted: small corrections below the nose
-        let push_ok = des_up.dot(Vec3::Y) < 0.0 && ang < 25f32.to_radians();
+        let side = u.cross(Vec3::Y).normalize_or(a.right());
+        let path_up = side.cross(u);
+        let up_cur = (a.up() - u * u.dot(a.up())).normalize_or(path_up);
+        let l_dir = lift_perp.dot(side).atan2(lift_perp.dot(path_up));
+        // Bank to point the lift that way, but no further than 135 deg; for a target (nearly)
+        // straight below push over with the wings level instead of rolling inverted; and
+        // only a little bank for a small sideways offset (the rudder trims those out)
         if self.push {
-            if !push_ok || n_mag > 2.5 {
+            if l_dir.abs() < 120f32.to_radians() || ang > 80f32.to_radians() {
                 self.push = false;
             }
-        } else if push_ok && phi_err.abs() > 100f32.to_radians() && n_mag < 1.8 {
+        } else if l_dir.abs() > 150f32.to_radians() && ang < 70f32.to_radians() {
             self.push = true;
         }
-        if self.push {
-            des_up = -des_up;
-            n_des = -n_mag;
-            phi_err = roll_to(des_up);
+        let lat = target.dot(side).atan2(target.dot(u).max(1e-3)).abs();
+        let bank_cap = (lat * 7.0).clamp(0.0, 135f32.to_radians());
+        let phi_d = if self.push { l_dir - l_dir.signum() * std::f32::consts::PI } else { l_dir }.clamp(-bank_cap, bank_cap);
+        let phi = up_cur.dot(side).atan2(up_cur.dot(path_up));
+        let mut phi_err = phi_d - phi;
+        if phi_err > std::f32::consts::PI {
+            phi_err -= std::f32::consts::TAU;
+        } else if phi_err < -std::f32::consts::PI {
+            phi_err += std::f32::consts::TAU;
         }
-        // while the lift vector is far from where it should be, don't pull hard
-        let align = smoothstep(-0.2, 0.8, phi_err.cos());
-        let n_base = up_cur.dot(Vec3::Y).clamp(-1.0, 1.0);
-        n_des = n_base + (n_des - n_base) * align;
-        n_des = n_des.clamp(p.limit_g_neg - 0.5, p.limit_g + 2.5);
-        self.n_cmd = n_des;
-        let p_max = 4.0;
+        // half a turn away (upside down after a loop): pick a way round and keep it
+        if phi_err.abs() > 2.6 {
+            if self.roll_dir == 0.0 {
+                self.roll_dir = phi_err.signum();
+            }
+            phi_err = self.roll_dir * phi_err.abs();
+        } else {
+            self.roll_dir = 0.0;
+        }
+        // near the vertical the bank is undefined: hold the roll (loops go over the top)
+        let vertical = smoothstep(0.85, 0.97, u.y.abs());
+        phi_err *= 1.0 - vertical;
+        let p_max = 3.5;
         let p_des = (phi_err * 3.0).clamp(-p_max, p_max);
         let roll_sched = (V_REF / v.max(40.0)).clamp(0.5, 3.0);
         let f_roll = ((p_des - a.roll_rate()) * 0.55 * roll_sched).clamp(-1.0, 1.0);
-        // pitch: model-based feed-forward (the angle of attack that carries the commanded
+        // pitch: turn the flight path towards the target in the aircraft's own pitch plane (the
+        // same whether pulling or pushing). A path-rate command proportional to the angle
+        // becomes a load factor; the nose leads the path as the angle of attack builds, so it
+        // answers at once.
+        self.map.update(a);
+        let n_base = up_cur.dot(Vec3::Y).clamp(-1.0, 1.0);
+        let tb = a.rot.inverse() * target;
+        let vb = a.rot.inverse() * a.vel.normalize_or(fwd);
+        let mut theta = tb.y.atan2(-tb.z) - vb.y.atan2(-vb.z);
+        if theta > std::f32::consts::PI {
+            theta -= std::f32::consts::TAU;
+        } else if theta < -std::f32::consts::PI {
+            theta += std::f32::consts::TAU;
+        }
+        // straight behind: keep pulling over the top rather than pushing
+        let theta = if tb.z > 0.0 && theta < -std::f32::consts::FRAC_PI_2 { theta + std::f32::consts::TAU } else { theta };
+        // anticipation: the path keeps swinging for a moment after the command eases (the
+        // load factor lags the stick, and alpha still building adds more): aim off what it
+        // will still turn by, so it settles without bouncing
+        let gamma_dot = (t.nz - n_base) * GRAVITY / vv;
+        let alpha_dot = a.pitch_rate() - gamma_dot;
+        let theta = theta - gamma_dot * TAU_PATH - alpha_dot * TAU_ALPHA;
+        let k_q = 1.6 + 0.6 * smoothstep(90.0, 200.0, v);
+        // roll, then pull: while the wings are still far from the bank they're rolling to, the
+        // pitch command fades to the 1 g line (no push into a turn about to become a pull)
+        let align = 1.0 - smoothstep(25f32.to_radians(), 70f32.to_radians(), phi_err.abs());
+        let q_cmd = (theta * k_q).clamp(-0.8, 0.8) * align;
+        let mut n_des = n_base + q_cmd * vv / GRAVITY;
+        n_des = n_des.clamp(ARCADE_PUSH_G, (p.limit_g + 2.5).min(self.max_g));
+        // G onset shaping: away from the 1 g line the command moves at most G_ONSET g/s, so a
+        // big aim step ramps the load in instead of kicking the short period (which overshoots
+        // by a third); unloading back towards it is quick, so the path doesn't sail past
+        if self.air < 0.5 {
+            self.n_cmd = t.nz;
+        }
+        let step = n_des - self.n_cmd;
+        let rate = if step * (n_base - self.n_cmd) > 0.0 {
+            G_RELEASE
+        } else if step < 0.0 {
+            // pushes come on more gently (negative G is unpleasant and overshoots more)
+            G_ONSET * 0.5
+        } else {
+            G_ONSET
+        };
+        self.n_cmd += step.clamp(-rate * dt, rate * dt);
+        let n_des = self.n_cmd;
+        // stick: model-based feed-forward (the angle of attack that carries the commanded
         // load, and the stick that trims the aircraft there, from the aircraft's own
         // quasi-static aerodynamics) plus a small PI on the load factor for what that model
         // misses (pitch rate, thrust, transients) and pitch-rate damping
         let n_err = n_des - t.nz;
         let q_des = (n_des - n_base) * GRAVITY / vv;
-        self.map.update(a);
         let alpha_des = self.map.alpha_for_load(a, n_des, t.qbar.max(300.0));
         let stick_ff = self.map.stick_for_alpha(alpha_des);
-        self.pitch_i = (self.pitch_i + n_err * 0.05 * sched.min(2.0) * dt).clamp(-0.5, 0.5);
+        // (leaks slowly, so a bias wound in by a limiter episode doesn't linger into the
+        // next manoeuvre; the feed-forward carries the steady state)
+        self.pitch_i = (self.pitch_i * (1.0 - 0.5 * dt) + n_err * 0.05 * sched.min(2.0) * dt).clamp(-0.5, 0.5);
         let q_corr = q_des - a.pitch_rate();
-        let f_pitch = (stick_ff + self.pitch_i + n_err * 0.01 * sched.min(2.0) + q_corr * 0.3 * sched.clamp(0.5, 2.0)).clamp(-1.0, 1.0);
-        // rudder: coordinate (kill sideslip) and damp yaw
-        let f_yaw = (t.beta * 3.0 * sched.min(2.0) - yaw_rate * 0.6 * sched.min(2.0)).clamp(-1.0, 1.0);
+        let f_pitch = (stick_ff + self.pitch_i + n_err * 0.01 * sched.min(2.0) + q_corr * 0.5 * sched.clamp(0.5, 2.0)).clamp(-1.0, 1.0);
+        // rudder: coordinate (kill sideslip) and damp yaw; small sideways offsets are yawed
+        // out with the rudder instead of banking for them
+        let yaw_err = tb.x.atan2(-tb.z);
+        let fine = 1.0 - smoothstep(4f32.to_radians(), 12f32.to_radians(), yaw_err.abs());
+        let r_des = (yaw_err * 2.5).clamp(-0.15, 0.15) * fine;
+        let f_yaw = (t.beta * 3.0 * (1.0 - 0.7 * fine) * sched.min(2.0) - (yaw_rate - r_des) * 0.6 * sched.min(2.0)).clamp(-1.0, 1.0);
 
         // ---------------------------------------------------------------- blend ground / air
         // (stick values above are totals including trim)

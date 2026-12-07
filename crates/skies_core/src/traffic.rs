@@ -83,6 +83,7 @@ impl Traffic {
         aircraft.controls.gear_down = false;
         aircraft.controls.throttle = 0.6;
         let mut fc = FlightControl { mode: ControlMode::Instructor, ..Default::default() };
+        fc.inst.max_g = 4.0;
         fc.reset(&aircraft);
         Traffic { prev_pos: aircraft.pos, prev_rot: aircraft.rot, aircraft, fc, at: AutoThrottle::new(0.55), route, next: 1, ias, events: Vec::new() }
     }

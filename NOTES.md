@@ -21,14 +21,16 @@ still weak, and what I would tune next.
   gear-up or water contact is a crash. Pilot G tolerance: grey-out, G-LOC (several seconds
   with hands off the stick) and red-out.
 - **Control:** instructor mode by default. The mouse turns an aim direction, and the
-  instructor flies the aircraft there by commanding an acceleration: it rolls the lift
-  vector into place and flies a load factor, with feed-forward from the aircraft's own
+  instructor flies the aircraft there, arcade style: it banks no further than the turn
+  needs, pushes over with the wings level for targets below the nose, trims small offsets
+  with the rudder, and flies a shaped load factor with feed-forward from the aircraft's own
   quasi-static aerodynamics. It works only through the stick, rudder and nose wheel, so stall
-  and energy loss still happen. A fly-by-wire-style alpha/G limiter (9 g, -3 g, 20°) works
+  and energy loss still happen. A fly-by-wire-style alpha/G limiter (9 g, -3 g, 24°) works
   in both modes and can be switched off. Manual mode puts the keyboard or gamepad on the
   surfaces. Holding a stick key in instructor mode takes over that axis.
 - **Flight lab and tests:** `examples/flightlab.rs` runs the scenarios headless, printing
-  metrics, text plots and CSV. `tests/behaviour.rs` checks the brief's behaviour goals plus
+  metrics, text plots and CSV. `examples/aimlab.rs` measures the mouse-aim feel (bank,
+  wobble, time to the aim, overshoot, G) for aim steps and sweeps. `tests/behaviour.rs` checks the brief's behaviour goals plus
   landing, crashes, stall speed, top speed, the limiter, the instructor and the target
   aircraft.
 - **Game:** chase camera (follows the aim in instructor mode, lags the aircraft in manual
@@ -92,8 +94,36 @@ limit and were resumed after the reset.
   quasi-static aerodynamics per flap setting) gives a crisp, non-oscillating response from
   250 to 1300 km/h. It aims the flight path, not the nose, so the aircraft goes where the
   marker is.
+- **Arcade mouse aim, War Thunder style** (rewritten after "it flips when I aim down, the
+  flight is unstable"). The first instructor always rolled the lift vector straight at the
+  aim: any dive meant a half roll and a pull inverted, 10° to the side banked 120°, and 3°
+  to the side rocked the wings. Now:
+  - **Bank** is the path-frame direction of the lift the turn needs (turn rate towards the
+    aim plus holding the weight), capped at 135° and at 7× the sideways angle, so small
+    offsets need little bank. The turn is sized to the lift the jet can actually make (G
+    limit, alpha limit at this speed), so a hard "level" turn banks to where the lift still
+    holds the weight and doesn't sink.
+  - **Push mode:** a target (nearly) straight below is reached by pushing over with the
+    wings level, down to -2.2 g (red-out starts at -3), with hysteresis so it doesn't
+    dither; sideways components then bank the other way, as negative lift needs.
+  - **Rudder** yaws small sideways offsets (under ~8°) out without banking.
+  - **Pitch** commands the path rate from the angle between aim and flight path in the
+    body's pitch plane, with anticipation of the path's turn rate (0.4 s) and the alpha rate
+    (0.15 s). Commanding from the nose porpoised (the nose arrives before the path), and
+    without anticipation 3° up swung from -1.3 to +3.8 g.
+  - **Roll, then pull:** while the wings are still far from the bank they're rolling to, the
+    pitch command fades to the 1 g line, so a diagonal aim doesn't push and then pull 8 g.
+  - **G onset shaping:** the load command moves at most 6 g/s (3 g/s for pushes) away from
+    1 g and 20 g/s back. A step command overshot the short period by a third; a slow
+    release let a vertical pull sail past the aim.
+  - **The pitch integrator leaks** (time constant 2 s): a bias wound in while the 9 g
+    limiter held the stick otherwise pushed -3.5 g in the next manoeuvre at 1000 km/h.
+  - **Low-speed protection:** the steepest climb the aim may ask for drops from 90° at
+    450 km/h to -5° at 230 km/h, so pulling the mouse up at low speed trades into a
+    sustainable climb instead of a stall.
+  - **AI traffic** uses the same instructor capped at 4 g.
 - **The limiter is a fly-by-wire-style stick limit** from the same static model: the stick
-  that would trim the aircraft at the alpha where the load factor reaches 9 g (or 20°
+  that would trim the aircraft at the alpha where the load factor reaches 9 g (or 24°
   alpha) at the current dynamic pressure, minus a lead on the alpha rate, plus a slow
   integrator on the remaining alpha/G margin for what the static model misses (pitch-rate
   damping in a sustained turn). An earlier proportional limiter on measured alpha and G
@@ -149,6 +179,12 @@ Other checks:
   650 km/h, 210°/s at 1100 km/h; with the stick centred the bank drifts under 2.5° in 2 s.
 - The instructor reaches an aim 90° to the side and 10° up within 20 s, holding it within
   3° with the wings level; stick input takes over the pitch axis.
+- Mouse aim (`aimlab`, 650 km/h, 4000 m): 3° right banks 17° with no wobble and the path is
+  on the aim in 1.5 s; 3° up in 0.8 s at 0.9 to 1.8 g with wings level; 10°, 30° and 60°
+  down with the wings level (0° bank) at -1.6 to -2.4 g, on the aim in 1.9, 4.0 and 8.1 s;
+  90° right banks 82° at 5.7 g and is there in 7.3 s. At 1000 km/h the same turns pull
+  8.6 g and the worst push (a diagonal) touches -3.0 g. The tests check no flip on dives
+  (bank under 15°, above -3 g) and calm small corrections.
 
 ## What works weakly
 

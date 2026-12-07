@@ -17,6 +17,7 @@ controls there, through the same physics, alpha/G limiter included.
 cargo run --release -p skies_game          # the game (binary: cozy_skies)
 cargo test --release --workspace           # unit and behaviour tests
 cargo run --release -p skies_core --example flightlab   # headless flight scenarios
+cargo run --release -p skies_core --example aimlab      # mouse-aim feel: bank, wobble, time to aim
 ```
 
 Rust 1.88+ (edition 2024). On Linux the audio backend needs the ALSA headers
@@ -48,7 +49,7 @@ is captured right away; Esc releases it, and a click captures it again.
 | Right mouse or Left Ctrl (hold) | Free look |
 | R | Reset to the runway threshold |
 | V | Instructor / manual |
-| L | Fly-by-wire limits on / off (9 g, 20° alpha, roll-rate command) |
+| L | Fly-by-wire limits on / off (9 g, 24° alpha, roll-rate command) |
 | T | Trim to the current stick (manual mode) |
 | P | Pause |
 | H or F1 | Help |
@@ -74,8 +75,11 @@ is captured right away; Esc releases it, and a click captures it again.
 At about 250 km/h move the mouse up a little (8–10° above the horizon): the instructor rotates,
 and the jet lifts off around 280–300 km/h. Press G to raise the gear and F twice for flaps up.
 
-**Turning:** put the aim where you want to go. The instructor rolls and pulls; the limiter
-keeps you under 9 g and 20° angle of attack. Hard turns bleed speed, so add power. With the
+**Turning:** put the aim where you want to go. The instructor flies there arcade style: small
+corrections with a little bank and rudder, big turns rolled and pulled, and targets below the
+nose by pushing over with the wings level (no flipping upside down to dive). At low speed it
+won't let the aim pull you into a stall-climb. The limiter keeps you under 9 g and 24° angle
+of attack. Hard turns bleed speed, so add power. With the
 limiter off (L) you can stall the wing or pull past 9 g: the screen greys out and, held long
 enough, you black out and lose control for a few seconds.
 

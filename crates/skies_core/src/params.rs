@@ -449,7 +449,7 @@ impl Default for AircraftParams {
             g_red_onset: -3.0,
             limit_g: 9.0,
             limit_g_neg: -3.0,
-            limit_alpha: deg(20.0),
+            limit_alpha: deg(24.0),
         }
     }
 }

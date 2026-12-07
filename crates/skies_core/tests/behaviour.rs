@@ -266,3 +266,71 @@ fn fly_by_wire_roll_is_even_and_holds_the_bank() {
         assert!(drift.abs() < 8.0, "{kmh} km/h: bank drifted {drift:.1} deg with the stick centred");
     }
 }
+
+/// Mouse aim from level flight at 650 km/h, 4000 m: an aim `right_deg` / `up_deg` off the
+/// flight path, held for `secs`. Returns (max |bank| deg, roll-rate reversals above 8 deg/s,
+/// min nz, max nz, final flight-path error deg).
+fn aim_step(right_deg: f32, up_deg: f32, secs: f32) -> (f32, usize, f32, f32, f32) {
+    use skies_core::control::FlightControl;
+    use skies_core::glam::{Quat, Vec3};
+    use skies_core::params::AircraftParams;
+    use skies_core::sim::{Spawn, World};
+
+    let mut world = World::new(lab::flat_terrain(), AircraftParams::default(), Spawn::Air { dist: 0.0, height: 4000.0, speed: 650.0 / 3.6 });
+    world.aircraft.controls.gear_down = false;
+    let mut pilot = world.aircraft.controls;
+    pilot.gear_down = false;
+    pilot.throttle = 0.85;
+    let mut fc = FlightControl::default();
+    fc.reset(&world.aircraft);
+    let fwd = world.aircraft.forward();
+    let level = Vec3::new(fwd.x, 0.0, fwd.z).normalize();
+    for _ in 0..120 {
+        world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, level, dt));
+    }
+    let side = level.cross(Vec3::Y).normalize();
+    let aim = (Quat::from_rotation_y(-right_deg.to_radians()) * (Quat::from_axis_angle(side, up_deg.to_radians()) * level)).normalize();
+    let (mut max_bank, mut wobble, mut min_nz, mut max_nz, mut last) = (0f32, 0, 9f32, -9f32, 0f32);
+    for _ in 0..(secs * 60.0) as usize {
+        world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, &pilot, aim, dt));
+        let a = &world.aircraft;
+        assert!(a.crashed.is_none(), "crashed");
+        max_bank = max_bank.max(a.tele.bank.abs());
+        min_nz = min_nz.min(a.tele.nz);
+        max_nz = max_nz.max(a.tele.nz);
+        let p = a.roll_rate().to_degrees();
+        if p.abs() > 8.0 {
+            if last != 0.0 && p.signum() != last {
+                wobble += 1;
+            }
+            last = p.signum();
+        }
+    }
+    let err = world.aircraft.vel.normalize().angle_between(aim).to_degrees();
+    (max_bank, wobble, min_nz, max_nz, err)
+}
+
+/// Arcade mouse aim: a target below the nose is reached by pushing over with the wings level
+/// (no half roll to pull down inverted), within the push limit.
+#[test]
+fn instructor_dives_without_flipping() {
+    for down in [10.0, 30.0, 60.0] {
+        let (bank, _, min_nz, _, err) = aim_step(0.0, -down, 12.0);
+        assert!(bank < 15.0, "{down} deg down: banked {bank:.0} deg");
+        assert!(min_nz > -3.0, "{down} deg down: pushed {min_nz:.1} g");
+        assert!(err < 2.0, "{down} deg down: flight path {err:.1} deg off after 12 s");
+    }
+}
+
+/// Small corrections are calm: a few degrees sideways or up don't bank the wings far or rock
+/// them, and pitch corrections don't porpoise.
+#[test]
+fn instructor_small_corrections_are_calm() {
+    let (bank, wobble, _, _, err) = aim_step(3.0, 0.0, 6.0);
+    assert!(bank < 30.0 && wobble <= 1, "3 deg right: bank {bank:.0}, {wobble} reversals");
+    assert!(err < 1.5, "3 deg right: {err:.1} deg off after 6 s");
+    let (bank, wobble, min_nz, max_nz, err) = aim_step(0.0, 3.0, 6.0);
+    assert!(bank < 5.0 && wobble <= 1, "3 deg up: bank {bank:.0}, {wobble} reversals");
+    assert!(min_nz > 0.5 && max_nz < 2.5, "3 deg up: G {min_nz:.1}..{max_nz:.1}");
+    assert!(err < 1.5, "3 deg up: {err:.1} deg off after 6 s");
+}
