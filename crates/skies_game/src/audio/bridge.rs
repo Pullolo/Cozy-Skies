@@ -28,6 +28,8 @@ pub struct Bridge {
     scrape: f32,
     /// Per-wheel touchdown cooldown (s): bounces don't machine-gun chirps
     td_cool: [f32; MAX_WHEELS],
+    /// Above Mach 1 (re-armed below Mach 0.97, so hovering at the barrier booms once)
+    supersonic: bool,
 }
 
 impl Bridge {
@@ -121,6 +123,14 @@ impl Bridge {
                 }
                 AircraftEvent::AfterburnerLit => push(ShotKind::AbLight),
             }
+        }
+        // sonic boom going through Mach 1
+        let mach = a.tele.mach;
+        if alive && !self.supersonic && mach >= 1.0 {
+            self.supersonic = true;
+            push(ShotKind::SonicBoom);
+        } else if self.supersonic && (mach < 0.97 || !alive) {
+            self.supersonic = false;
         }
         // scraping arrives as a stream of events: hold the level briefly between them
         self.scrape = scrape_peak.max(self.scrape * (-dt / 0.08).exp());

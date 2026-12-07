@@ -168,6 +168,8 @@ pub enum ShotKind {
     AbLight,
     /// Impact boom; speed m/s
     Crash { speed: f32 },
+    /// Sonic boom as the aircraft goes through Mach 1: the N-wave's double crack
+    SonicBoom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

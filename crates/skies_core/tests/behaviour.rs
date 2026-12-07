@@ -217,3 +217,52 @@ fn traffic_flies_its_circuit() {
     assert!((ias - 612.0).abs() < 60.0, "speed {ias:.0} km/h");
     assert!(max_nz < 6.0, "pulled {max_nz:.1} g");
 }
+
+/// Fly-by-wire roll: full stick gives about the same roll rate from medium to high speed (the
+/// raw surfaces roll about 180 deg/s at 600 km/h and over 350 at 1200), all the airframe has
+/// when slow, and a centred stick holds the bank.
+#[test]
+fn fly_by_wire_roll_is_even_and_holds_the_bank() {
+    use skies_core::control::{ControlMode, FlightControl};
+    use skies_core::glam::Vec3;
+    use skies_core::params::AircraftParams;
+    use skies_core::sim::{Spawn, World};
+
+    for kmh in [450.0f32, 650.0, 1100.0] {
+        let mut world = World::new(lab::flat_terrain(), AircraftParams::default(), Spawn::Air { dist: 0.0, height: 3000.0, speed: kmh / 3.6 });
+        world.aircraft.controls.gear_down = false;
+        let mut pilot = world.aircraft.controls;
+        pilot.gear_down = false;
+        pilot.throttle = if kmh > 800.0 { 1.0 } else { 0.7 };
+        let mut fc = FlightControl::default();
+        fc.reset(&world.aircraft);
+        let f = world.aircraft.forward();
+        let aim = Vec3::new(f.x, 0.0, f.z).normalize();
+        let run = |world: &mut World, fc: &mut FlightControl, pilot: &skies_core::aircraft::ControlInputs, secs: f32| {
+            for _ in 0..(secs * 60.0) as usize {
+                world.update_with(1.0 / 60.0, |a, dt| fc.controls(a, pilot, aim, dt));
+            }
+        };
+        // settle level on the instructor, then fly manual with the stick trimmed there
+        run(&mut world, &mut fc, &pilot, 5.0);
+        fc.mode = ControlMode::Manual;
+        pilot.pitch_trim = (world.aircraft.controls.pitch + world.aircraft.controls.pitch_trim).clamp(-1.0, 1.0);
+        pilot.roll = 1.0;
+        let mut p_max: f32 = 0.0;
+        for _ in 0..45 {
+            run(&mut world, &mut fc, &pilot, 1.0 / 60.0);
+            p_max = p_max.max(world.aircraft.roll_rate().to_degrees());
+        }
+        pilot.roll = 0.0;
+        run(&mut world, &mut fc, &pilot, 0.5);
+        let bank0 = world.aircraft.tele.bank;
+        run(&mut world, &mut fc, &pilot, 2.0);
+        let drift = world.aircraft.tele.bank - bank0;
+        let p_after = world.aircraft.roll_rate().to_degrees();
+        println!("{kmh} km/h: p_max {p_max:.0} deg/s, bank {bank0:.0} -> drift {drift:.1} deg, rate after {p_after:.1}");
+        assert!(world.aircraft.crashed.is_none());
+        let range = if kmh < 600.0 { 110.0..=235.0 } else { 170.0..=235.0 };
+        assert!(range.contains(&p_max), "{kmh} km/h: full stick rolls at {p_max:.0} deg/s");
+        assert!(drift.abs() < 8.0, "{kmh} km/h: bank drifted {drift:.1} deg with the stick centred");
+    }
+}

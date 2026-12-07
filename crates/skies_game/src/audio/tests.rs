@@ -293,6 +293,7 @@ fn events_produce_transients() {
         ShotKind::GearUnlock { down: true },
         ShotKind::AbLight,
         ShotKind::Crash { speed: 60.0 },
+        ShotKind::SonicBoom,
     ];
     for k in kinds {
         for cockpit in [false, true] {
@@ -446,6 +447,15 @@ fn bridge_maps_the_aircraft() {
     got.extend(cmds.iter().skip(1).cloned());
     assert_eq!(got.len(), 3);
     assert!(matches!(got[0], Cmd::Shot(ShotKind::Touchdown { nose: true, .. })));
+    // through Mach 1: one boom, no second one while hovering at the barrier, again after
+    // slowing down and speeding up
+    let booms = |cmds: &[Cmd]| cmds.iter().filter(|c| matches!(c, Cmd::Shot(ShotKind::SonicBoom))).count();
+    let mut n = 0;
+    for m in [0.95, 1.01, 0.99, 1.02, 0.98, 1.0, 0.9, 1.05] {
+        a.tele.mach = m;
+        n += booms(&step(&a, &mut b, &[], false));
+    }
+    assert_eq!(n, 2, "sonic booms");
     // a crashed aircraft: engine, wind and wheels go quiet
     a.tele.qbar = 30_000.0;
     a.crashed = Some(CrashInfo { kind: CrashKind::GroundImpact, pos: Vec3::ZERO, vel: Vec3::new(50.0, -10.0, 0.0) });

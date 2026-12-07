@@ -1,6 +1,7 @@
 //! Particle effects without textures: soft round puffs (a triangle fan whose rim fades to
 //! zero alpha) and camera-facing ribbons. Crash fireball and smoke column, tyre smoke on
-//! touchdown, dust on scrapes, wingtip vapour trails at high G and LEX vapour at high alpha.
+//! touchdown, dust on scrapes, wingtip vapour trails at high G, LEX vapour at high alpha and
+//! the vapour cone around Mach 1.
 use crate::render::gpu::{DrawParams, Environment, Gpu, View};
 use crate::render::mesh::MeshBuilder;
 use macroquad::math::{Quat, Vec3};
@@ -269,7 +270,7 @@ impl Fx {
                 let life = 0.25 + self.rand() * 0.25;
                 let p = Particle {
                     kind: Kind::Vapour,
-                    pos: p,
+                    pos: p - a.vel * 0.9 * dt,
                     vel: a.vel * 0.9,
                     age: 0.0,
                     life,
@@ -278,6 +279,36 @@ impl Fx {
                     color: [0.95, 0.96, 1.0],
                     alpha: 0.35 * lex,
                     drag: 6.0,
+                    lift: 0.0,
+                };
+                self.push(p);
+            }
+        }
+
+        // vapour cone around Mach 1: the shock collar that condenses humid air into a white
+        // skirt around the jet from the canopy back to the wing, riding along with it
+        let cone = smoothstep(0.94, 0.985, t.mach) * (1.0 - smoothstep(1.02, 1.07, t.mach)) * humid;
+        if cone > 0.01 {
+            let n = (cone * 1100.0 * dt).ceil() as usize;
+            for _ in 0..n {
+                let ang = self.rand() * std::f32::consts::TAU;
+                let z = -1.0 + self.rand() * 3.2;
+                // a cone opening backwards: narrow at the canopy, widest at the wing trailing edge
+                let r = 1.6 + (z + 1.0) * 0.75 + self.rand() * 0.4;
+                let local = Vec3::new(ang.cos() * r * 1.15, ang.sin() * r * 0.8 + 0.2, z);
+                let life = 0.12 + self.rand() * 0.14;
+                let p = Particle {
+                    kind: Kind::Vapour,
+                    // (the integration below moves it by one step: start it one step back)
+                    pos: a.pos + a.rot * local - a.vel * dt,
+                    vel: a.vel,
+                    age: 0.0,
+                    life,
+                    size0: 1.8,
+                    size1: 3.2,
+                    color: [0.96, 0.97, 1.0],
+                    alpha: 0.7 * cone,
+                    drag: 0.0,
                     lift: 0.0,
                 };
                 self.push(p);

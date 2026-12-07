@@ -37,17 +37,18 @@ is captured right away; Esc releases it, and a click captures it again.
 |---|---|
 | Mouse | Aim: where the instructor flies (instructor mode) |
 | W / S | Throttle up / down |
-| Shift (hold) | Afterburner (pushes the throttle to full) |
+| W held at 100 % | Afterburner (on while you keep holding W at full throttle) |
+| A / D | Roll (in instructor mode they take over roll while held) |
+| Q / E | Rudder and nose-wheel steering |
 | Arrows | Stick: Up = nose down, Down = nose up, Left/Right = roll. In instructor mode they take over that axis while held |
-| A / D | Rudder and nose-wheel steering |
 | G | Landing gear |
 | F | Flaps (0, takeoff, landing) |
 | B (hold) | Airbrake and wheel brakes |
 | C | Camera: chase / cockpit |
-| Right mouse or Q (hold) | Free look |
+| Right mouse or Left Ctrl (hold) | Free look |
 | R | Reset to the runway threshold |
 | V | Instructor / manual |
-| L | Alpha/G limiter on / off |
+| L | Fly-by-wire limits on / off (9 g, 20° alpha, roll-rate command) |
 | T | Trim to the current stick (manual mode) |
 | P | Pause |
 | H or F1 | Help |
@@ -57,7 +58,7 @@ is captured right away; Esc releases it, and a click captures it again.
 | Left stick | Aim (instructor) / stick (manual) |
 | Right stick X | Rudder |
 | RT / LT | Throttle up / down |
-| RB (hold) | Afterburner |
+| RT at 100 %, or RB (hold) | Afterburner |
 | LB + right stick | Free look |
 | A | Gear |
 | X | Flaps |
@@ -69,7 +70,7 @@ is captured right away; Esc releases it, and a click captures it again.
 
 ## How to fly
 
-**Takeoff:** hold W (or Shift for the afterburner) and keep the aim on the runway centre line.
+**Takeoff:** hold W (keep holding it at 100 % for the afterburner) and keep the aim on the runway centre line.
 At about 250 km/h move the mouse up a little (8–10° above the horizon): the instructor rotates,
 and the jet lifts off around 280–300 km/h. Press G to raise the gear and F twice for flaps up.
 
@@ -83,8 +84,13 @@ at the runway threshold. Hold about 285 km/h with the throttle. Over the thresho
 aim slightly to flare. Touch down below ~3 m/s sink, then hold B to brake. A hard touchdown
 (over about 4 m/s) or one without the gear is a crash; R resets.
 
-**Manual mode (V):** the stick moves the control surfaces directly. The limiter still
-filters the pitch unless you switch it off. T trims the current stick position.
+**Manual mode (V):** the stick flies the aircraft without the instructor. As on a fly-by-wire
+jet, roll is a rate command (full stick about 200°/s at any speed, the bank holds when you let
+go) and pitch is G- and alpha-limited; L switches both off and puts the stick straight on the
+surfaces. T trims the current stick position.
+
+**Going supersonic:** with full afterburner and a slight descent the jet goes through Mach 1
+above about 3 km: a vapour cone flashes around it and the sonic boom cracks.
 
 A second aircraft flies a loop around the valley as a target to chase; the HUD marks it.
 
@@ -109,7 +115,7 @@ constants live in one place: `crates/skies_core/src/params.rs`.
 | `SKIES_TRAFFIC=0` | No target aircraft |
 | `SKIES_CAM=chase\|cockpit\|orbit:yaw,pitch,dist\|fixed:ex,ey,ez,tx,ty,tz` | Camera |
 | `SKIES_FOV=40` | Field of view override (degrees) |
-| `SKIES_AUTO=takeoff\|turn\|dive\|chase\|land` | Scripted pilot through the normal inputs |
+| `SKIES_AUTO=takeoff\|turn\|dive\|chase\|land\|boom` | Scripted pilot through the normal inputs |
 | `SKIES_SHOTS=3,9,13` `SKIES_SHOT_DIR=dir` | Screenshots at these simulation times |
 | `SKIES_FIXED_DT=0.05` `SKIES_EXIT_AFTER=20` | Fixed frame step and exit time (deterministic headless runs) |
 | `SKIES_HUD_DEMO=stall,grey,...` | Force HUD states for screenshots |

@@ -1,13 +1,14 @@
 //! Player input: keyboard (digital keys smoothed into analogue-feeling stick and pedals),
 //! mouse (aim direction for the instructor, free look) and gamepads (gilrs).
 //!
-//! Keyboard: W/S throttle (hold Shift for the afterburner), arrows = stick (Up = nose down),
-//! A/D = rudder and nose-wheel steering, G gear, F flaps, B airbrake + wheel brakes, C camera,
-//! R reset, V instructor / manual, L alpha/G limiter, T trim to the current stick (manual),
-//! H help, P pause, right mouse button or Q held = free look, Esc releases the mouse.
+//! Keyboard: W/S throttle (keep holding W at 100 % for the afterburner), A/D = roll, Q/E =
+//! rudder and nose-wheel steering, arrows = stick (Up = nose down, Left/Right = roll), G gear,
+//! F flaps, B airbrake + wheel brakes, C camera, R reset, V instructor / manual, L alpha/G
+//! limiter and fly-by-wire roll, T trim to the current stick (manual), H help, P pause, right
+//! mouse button or Left Ctrl held = free look, Esc releases the mouse.
 //!
 //! Gamepad (Xbox names): left stick = aim (instructor) or stick (manual), right stick X =
-//! rudder, RT / LT = throttle up / down, RB = afterburner, LB + right stick = free look,
+//! rudder, RT / LT = throttle up / down (keep RT pulled at 100 % or hold RB: afterburner), LB + right stick = free look,
 //! A gear, X flaps, B airbrake + brakes, Y camera, Back = instructor / manual, Start = reset,
 //! d-pad up = limiter, d-pad down = help.
 //!
@@ -89,13 +90,19 @@ pub struct Input {
     backend: Option<pad::Backend>,
 }
 
-/// Keyboard stick feel: how fast a held key moves the stick, and how fast it centres
-const KEY_RATE: f32 = 3.5;
-const KEY_RETURN: f32 = 6.0;
+/// Keyboard stick feel: how fast a held key moves the stick (full in 0.4 s, so a tap is a
+/// small correction), and how fast it centres
+const KEY_RATE: f32 = 2.5;
+const KEY_RETURN: f32 = 7.0;
 const DEADZONE: f32 = 0.12;
 
 fn dead(v: f32) -> f32 {
     if v.abs() < DEADZONE { 0.0 } else { v.signum() * (v.abs() - DEADZONE) / (1.0 - DEADZONE) }
+}
+
+/// Stick curve for the pad in manual mode: fine near the centre, full at the stop
+fn expo(v: f32) -> f32 {
+    v * (0.35 + 0.65 * v * v)
 }
 
 /// Move `v` towards the key target: quick to deflect, quicker to centre
@@ -166,7 +173,7 @@ impl Input {
         self.last_mouse = Some(m);
         // (screen y grows downwards: moving the mouse up aims up)
         let mouse = Vec2::new(delta.x, -delta.y) * self.sensitivity;
-        act.free_look = is_mouse_button_down(MouseButton::Right) || key(KeyCode::Q) || pad.down(PadButton::Lb);
+        act.free_look = is_mouse_button_down(MouseButton::Right) || key(KeyCode::LeftControl) || pad.down(PadButton::Lb);
         if act.free_look {
             act.look += mouse;
         } else {
@@ -188,9 +195,10 @@ impl Input {
         let axis = |neg: KeyCode, pos: KeyCode| (key(pos) as i32 - key(neg) as i32) as f32;
         // Down arrow = stick back (nose up), like a joystick
         self.key_pitch = ramp(self.key_pitch, axis(KeyCode::Up, KeyCode::Down), dt);
-        self.key_roll = ramp(self.key_roll, axis(KeyCode::Left, KeyCode::Right), dt);
-        self.key_yaw = ramp(self.key_yaw, axis(KeyCode::A, KeyCode::D), dt);
-        let (pad_pitch, pad_roll) = if instructor { (0.0, 0.0) } else { (-ly, lx) };
+        let roll_keys = (axis(KeyCode::Left, KeyCode::Right) + axis(KeyCode::A, KeyCode::D)).clamp(-1.0, 1.0);
+        self.key_roll = ramp(self.key_roll, roll_keys, dt);
+        self.key_yaw = ramp(self.key_yaw, axis(KeyCode::Q, KeyCode::E), dt);
+        let (pad_pitch, pad_roll) = if instructor { (0.0, 0.0) } else { (expo(-ly), expo(lx)) };
         let pad_yaw = if pad.down(PadButton::Lb) { 0.0 } else { rx };
         let c = &mut self.pilot;
         c.pitch = (self.key_pitch + pad_pitch).clamp(-1.0, 1.0);
@@ -200,14 +208,16 @@ impl Input {
         act.stick_active = c.pitch.abs() > 0.02 || c.roll.abs() > 0.02;
 
         // ------------------------------------------------------------------ levers
+        let up = key(KeyCode::W) || pad.rt > 0.5;
         let thr = key(KeyCode::W) as i32 as f32 - key(KeyCode::S) as i32 as f32 + pad.rt - pad.lt;
+        let was_full = c.throttle >= 0.999;
         c.throttle = (c.throttle + thr * 0.55 * dt).clamp(0.0, 1.0);
-        let ab = key(KeyCode::LeftShift) || key(KeyCode::RightShift) || pad.down(PadButton::Rb);
-        if ab {
-            // the afterburner needs the throttle at the stop: push it there
+        // afterburner: keep pushing the throttle at the stop (W or RT), or hold RB, which
+        // pushes it there
+        if pad.down(PadButton::Rb) {
             c.throttle = (c.throttle + dt * 1.5).min(1.0);
         }
-        c.afterburner = ab && c.throttle >= 0.999;
+        c.afterburner = c.throttle >= 0.999 && ((up && was_full) || pad.down(PadButton::Rb));
         if is_key_pressed(KeyCode::G) || pressed(PadButton::A) {
             c.gear_down = !c.gear_down;
         }

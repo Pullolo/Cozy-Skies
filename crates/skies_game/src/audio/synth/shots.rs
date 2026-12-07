@@ -259,6 +259,38 @@ impl ShotPool {
                     ..Default::default()
                 });
             }
+            ShotKind::SonicBoom => {
+                // the N-wave's two shocks (bow, then tail) ~0.1 s apart: each a sharp
+                // broadband crack over a deep thump, then a long rolling echo off the valley.
+                // Loud enough to swamp the engine through the master limiter for a moment. In the
+                // cockpit the shock trails behind: only a dull double thud comes through.
+                let crack = |amp: f32, delay: f32, rumble: f32| Layers {
+                    th_amp: 2.0 * amp,
+                    th_f0: 75.0,
+                    th_f1: 26.0,
+                    th_sweep: 0.09,
+                    th_dec: 0.16,
+                    nz_amp: 3.6 * amp,
+                    nz_att: 0.0004,
+                    nz_dec: 0.05,
+                    nz_f0: 11000.0,
+                    nz_f1: 260.0,
+                    nz_sweep: 0.06,
+                    nz_q: 0.6,
+                    ru_amp: 1.3 * rumble,
+                    ru_att: 0.05,
+                    ru_dec: 1.8,
+                    ru_fc: 95.0,
+                    out_gain: 1.3,
+                    ck_gain: 0.35,
+                    rev: 0.5,
+                    delay,
+                    ..Default::default()
+                };
+                let gap = r.range(0.09, 0.12);
+                self.start(crack(1.0, 0.0, 1.0));
+                self.start(crack(0.85, gap, 0.0));
+            }
             ShotKind::Crash { speed } => {
                 let s = 0.55 + 0.45 * smoothstep(5.0, 90.0, speed);
                 let d = r.range(0.92, 1.08);

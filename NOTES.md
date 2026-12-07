@@ -35,7 +35,8 @@ still weak, and what I would tune next.
   mode, positional lag under acceleration, shake at high G, stall buffet, ground roll and
   impacts), cockpit camera, free look; keyboard, mouse and gamepad input; pause, help, reset;
   particle effects without textures (crash fireball and smoke column, tyre smoke, scrape
-  dust, wingtip vapour at high G, vapour over the wing at high alpha); a second aircraft
+  dust, wingtip vapour at high G, vapour over the wing at high alpha, a vapour cone around
+  Mach 1); a second aircraft
   flying a loop around the valley as a target to chase.
 - **HUD** (`hud/`): green glowing vector symbology with its own vector font. Speed and
   altitude tapes, heading tape, conformal pitch ladder (cockpit), flight path marker, alpha,
@@ -46,7 +47,8 @@ still weak, and what I would tune next.
   blade-pass and compressor tones following the spool, a three-band roar following thrust,
   afterburner rumble, light-off "whoomp" and crackle, wind rising with dynamic pressure,
   canopy hiss in the cockpit, buffet, stall and over-G tones, G-LOC heartbeat, rolling and
-  runway joints, tyre chirp on touchdown, skid, scrape, gear motor and clunks, and the crash.
+  runway joints, tyre chirp on touchdown, skid, scrape, gear motor and clunks, the sonic
+  boom through Mach 1 (a double crack that swamps the engine for a moment), and the crash.
   Doppler and distance from the camera, plus a muffled cockpit mix.
 - **World** (`scene/`), procedural terrain: a valley with the airfield (2.8 km runway with
   threshold bars, designators, centre line, touchdown zone and aiming point marks, edge and
@@ -97,6 +99,12 @@ limit and were resumed after the reset.
   damping in a sustained turn). An earlier proportional limiter on measured alpha and G
   wound up or limit-cycled in hard turns.
 - **The limiter applies in manual mode too** (switchable with L), as on a fly-by-wire jet.
+- **Roll is a fly-by-wire rate command** when the stick or A/D keys fly roll: full stick asks
+  for 200°/s, and a feed-forward from the airframe's roll response (about 1.15°/s per m/s of
+  airspeed at full deflection) plus a proportional term delivers it. The raw surfaces roll
+  90°/s at 300 km/h but over 350°/s at 1200 km/h, which made keyboard roll sluggish when slow
+  and twitchy when fast. A centred stick now holds the bank. Below flying speed, on the ground
+  and with L off it is direct.
 - **Mouse aim like a modern flight game:** the mouse turns a world-fixed aim direction and
   the chase camera looks along it (instead of a cursor on the screen, which would turn
   forever as the camera follows). The aim frame levels itself to the horizon except near the
@@ -137,6 +145,8 @@ Other checks:
   above the ground, under 6 g.
 - In the game, `SKIES_AUTO=land` flies the approach spawn through the normal instructor
   path: touchdown on the centre line at about 260 km/h, then braking to a stop.
+- Fly-by-wire roll at full stick: 122°/s at 450 km/h (all the airframe has), 190°/s at
+  650 km/h, 210°/s at 1100 km/h; with the stick centred the bank drifts under 2.5° in 2 s.
 - The instructor reaches an aim 90° to the side and 10° up within 20 s, holding it within
   3° with the wings level; stick input takes over the pitch axis.
 

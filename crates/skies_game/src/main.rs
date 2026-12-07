@@ -187,6 +187,17 @@ fn auto_pilot(kind: &str, w: &World, inp: &mut Input, ap: &mut AutoState, dt: f3
             }
             aim
         }
+        "boom" => {
+            // climb high, then accelerate on full afterburner through Mach 1 in a shallow dive
+            c.throttle = 1.0;
+            c.afterburner = true;
+            if a.pos.y < w.terrain.airfield.elevation + 3500.0 && !ap.nose_down {
+                dir_at(hdg, 25.0)
+            } else {
+                ap.nose_down = true;
+                dir_at(hdg, -4.0)
+            }
+        }
         "dive" => {
             c.throttle = 0.6;
             c.afterburner = false;
@@ -429,7 +440,7 @@ async fn main() {
             let img = get_screen_data();
             let path = format!("{}/shot_{:02}_{:.0}s.png", hooks.shot_dir, shot_i, hooks.shots[shot_i]);
             img.export_png(&path);
-            println!("saved {path}  ias {:.0} km/h  alt {:.0} m  agl {:.0}  nz {:.1}  pitch {:.1}  bank {:.1}  crashed {}", tl.ias * 3.6, a.pos.y, tl.radar_alt, tl.nz, tl.pitch, tl.bank, crashed);
+            println!("saved {path}  ias {:.0} km/h  M {:.2}  alt {:.0} m  agl {:.0}  nz {:.1}  pitch {:.1}  bank {:.1}  crashed {}", tl.ias * 3.6, tl.mach, a.pos.y, tl.radar_alt, tl.nz, tl.pitch, tl.bank, crashed);
             shot_i += 1;
         }
         if hooks.exit_after.is_some_and(|t| sim_time >= t) {

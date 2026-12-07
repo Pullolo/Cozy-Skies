@@ -11,6 +11,12 @@ use glam::Vec3;
 const Q_REF: f32 = 13_800.0;
 /// Speed the roll gains are tuned at (m/s)
 const V_REF: f32 = 150.0;
+/// Fly-by-wire roll: full-stick roll rate (rad/s), the airframe's steady roll rate per unit
+/// deflection and per m/s of indicated airspeed (flight lab: about 1.15 deg/s per m/s), and
+/// the proportional gain on the roll-rate error
+const ROLL_RATE_MAX: f32 = 200.0 * std::f32::consts::PI / 180.0;
+const ROLL_GAIN: f32 = 0.020;
+const ROLL_P: f32 = 1.5;
 
 /// The aircraft's quasi-static pitch map (lift and trim stick against angle of attack) for
 /// the current flap setting, tabulated from `Aircraft::static_aero` and rebuilt when the flaps
@@ -123,6 +129,24 @@ impl Limiter {
         self.alpha_rate = 0.0;
         self.corr_hi = 0.0;
         self.corr_lo = 0.0;
+    }
+
+    /// Fly-by-wire roll: the stick commands a roll rate (full stick = `ROLL_RATE_MAX`) at any
+    /// speed, and a centred stick holds the bank. Feed-forward from the airframe's roll
+    /// response (steady roll rate per unit deflection grows with airspeed) plus a proportional
+    /// correction. Direct below flying speed and on the ground, and when the limiter is off.
+    pub fn roll(&self, a: &Aircraft, stick: f32) -> f32 {
+        if !self.enabled {
+            return stick;
+        }
+        let ias = a.tele.ias;
+        let fbw = if a.tele.on_ground { 0.0 } else { smoothstep(35.0, 60.0, ias) };
+        if fbw <= 0.0 {
+            return stick;
+        }
+        let p_cmd = stick.clamp(-1.0, 1.0) * ROLL_RATE_MAX;
+        let d = (p_cmd + ROLL_P * (p_cmd - a.roll_rate())) / (ROLL_GAIN * ias.max(20.0));
+        stick + (d.clamp(-1.0, 1.0) - stick) * fbw
     }
 
     /// Limit a pitch stick command (+ = nose up, including trim)
@@ -397,13 +421,16 @@ impl FlightControl {
                 self.inst.pitch_i = pitch_i;
             }
             if roll_override {
-                c.roll = pilot.roll;
+                c.roll = self.lim.roll(a, pilot.roll);
             }
             c.yaw = (c.yaw + pilot.yaw).clamp(-1.0, 1.0);
             c.nose_steer = (c.nose_steer + pilot.nose_steer).clamp(-1.0, 1.0);
             self.overriding = pitch_override || roll_override;
         } else {
             self.overriding = false;
+            if a.crashed.is_none() {
+                c.roll = self.lim.roll(a, pilot.roll);
+            }
         }
         let want = c.pitch + c.pitch_trim;
         let got = self.lim.apply(a, want, dt);
