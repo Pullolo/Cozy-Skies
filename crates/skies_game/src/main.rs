@@ -329,6 +329,8 @@ async fn main() {
     let ship_model = ShipModel::new(&mut gpu, &ship_params);
     let mut space = space::Space::new(&terrain, &mut gpu);
     let mut nav = Nav::default();
+    // the close-up ground of the other worlds
+    let mut surface = scene::surface::Surface::new();
     nav.start(&space);
     nav.course = hooks.course;
     let mut map = hud::map::MapState::new();
@@ -360,6 +362,16 @@ async fn main() {
         if let (Place::Poi(_, i), Some(d)) = (t.place, std::env::var("SKIES_GOTO_DIST").ok().and_then(|v| v.parse::<f64>().ok())) {
             let (c, v, ax) = space.poi_state(i);
             world.place(c - ax.x_axis * d + ax.y_axis * d * 0.25, v, ax.x_axis * 0.97 - ax.y_axis * 0.25);
+            world.rebased = None;
+        }
+        // low over the surface for screenshots: SKIES_GOTO_ALT=metres above the ground
+        if let (Place::Planet(_), Some(alt)) = (t.place, std::env::var("SKIES_GOTO_ALT").ok().and_then(|v| v.parse::<f64>().ok())) {
+            use skies_core::planet;
+            let u = world.frame.to_planet(world.aircraft.pos).normalize();
+            let h = planet::relief_at(&terrain, &world.relief, u).ground as f64;
+            let east = glam::DVec3::Y.cross(u).normalize();
+            let fwd = (east * 0.97 - u * 0.25).normalize();
+            world.place(u * (planet::RADIUS_F64 + h.max(0.0) + alt), east * 160.0, fwd);
             world.rebased = None;
         }
         input.reset(world.aircraft.controls);
@@ -575,6 +587,8 @@ async fn main() {
         if near_home {
             scene.update(&mut gpu, &terrain, dt, scene_view.eye);
         }
+        let world_here = space.uni.planet(space.loc);
+        surface.update(world_here.relief, world_here.kind, world.frame.to_planet(view.eye), &terrain, &mut gpu);
         // light: the sun is fixed in the planet (= home) frame; daylight where the eye is
         let sun_planet = if space.at_home() { scene.env.sun_dir } else { space.sun_dir() };
         let sun_local = world.frame.dir_to_local(sun_planet);
@@ -658,6 +672,9 @@ async fn main() {
         gpu.clear_depth();
         if near_home {
             scene.draw_opaque(&mut gpu, &scene_view, &scene_env);
+        }
+        if !space.at_home() && eye_alt < 90_000.0 {
+            surface.draw(&mut gpu, &view, &env, &world.frame);
         }
         draw_player(&mut gpu, &view, &env, cockpit);
         for (m, p) in &others {

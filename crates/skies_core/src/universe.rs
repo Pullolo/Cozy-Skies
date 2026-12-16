@@ -456,15 +456,16 @@ fn tilt(r: &mut Rng, base: DVec3, max: f64) -> DVec3 {
 const STARS: [(char, [f32; 3]); 6] = [('M', [1.0, 0.62, 0.42]), ('K', [1.0, 0.80, 0.60]), ('G', [1.0, 0.95, 0.85]), ('F', [0.97, 0.97, 1.0]), ('A', [0.82, 0.88, 1.0]), ('B', [0.66, 0.76, 1.0])];
 
 fn world_relief(kind: WorldKind, seed: u32) -> Relief {
-    let (land, mountains, seas) = match kind {
-        WorldKind::Verdant => (0.07, 1.0, true),
-        WorldKind::Ocean => (-0.12, 0.7, true),
-        WorldKind::Desert => (0.05, 1.3, false),
-        WorldKind::Ice => (0.0, 1.1, false),
-        WorldKind::Lava => (0.04, 1.5, false),
-        WorldKind::Toxic => (-0.02, 0.9, true),
+    // (continents, mountains, seas), then the small-scale surface: hills, rough, dunes, terraces
+    let ((land, mountains, seas), (hills, rough, dunes, terrace)) = match kind {
+        WorldKind::Verdant => ((0.07, 1.0, true), (240.0, 22.0, 0.0, 0.0)),
+        WorldKind::Ocean => ((-0.12, 0.7, true), (170.0, 18.0, 6.0, 0.0)),
+        WorldKind::Desert => ((0.05, 1.3, false), (150.0, 14.0, 22.0, 70.0)),
+        WorldKind::Ice => ((0.0, 1.1, false), (210.0, 30.0, 8.0, 0.0)),
+        WorldKind::Lava => ((0.04, 1.5, false), (260.0, 38.0, 0.0, 45.0)),
+        WorldKind::Toxic => ((-0.02, 0.9, true), (180.0, 26.0, 10.0, 35.0)),
     };
-    Relief { seed, home: false, land, mountains, seas }
+    Relief { seed, home: false, land, mountains, seas, hills, rough, dunes, terrace }
 }
 
 fn blurb(kind: WorldKind, r: &mut Rng) -> String {

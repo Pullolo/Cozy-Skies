@@ -138,6 +138,7 @@ impl World {
         let r = p - crate::planet::centre();
         let circ = (crate::planet::gravity(p).length() * r.length()).sqrt();
         a.ref_orbit = (a.vel.length() > 0.5 * circ).then(|| r.cross(a.vel).normalize()).filter(|n| n.is_finite());
+        a.ref_blend = crate::atmosphere::space_factor(crate::planet::altitude(p));
         self.aircraft = a;
         self.prev_pos = self.aircraft.pos;
         self.prev_rot = self.aircraft.rot;

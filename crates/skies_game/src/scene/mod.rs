@@ -13,6 +13,7 @@ mod lights;
 mod paint;
 pub mod planet;
 mod settle;
+pub mod surface;
 mod terrain;
 mod trees;
 

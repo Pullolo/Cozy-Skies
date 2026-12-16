@@ -187,7 +187,11 @@ The stars stretch, there is a flash, and the ship arrives: in a 150 km orbit ove
 world, 3.5 km from a point of interest on its orbit (coasting along with it), or out by a
 black hole. Targets on the same planet closer than 30 km are not worth a jump: fly there.
 Every world has the same size and gravity as home (the flight model stays the same), but its
-own relief, colours and sky. The jet only lives at home: Tab takes you back there.
+own relief, colours and sky. Fly down to any of them: close up each has its own
+ground (dunes and mesas in deserts, ice spires, basalt fields with glowing vents, forests,
+giant mushrooms and glowing crystals) that you can land on. Coming down from orbit, the
+ship's reference slowly changes from the orbit to the ground. The jet only lives at home:
+Tab takes you back there.
 
 **Things to do:**
 
@@ -231,6 +235,7 @@ constants live in one place: `crates/skies_core/src/params.rs`.
 | `SKIES_HUD_DEMO=stall,grey,...` | Force HUD states for screenshots |
 | `SKIES_GOTO=g,s,p` / `g,s,p,i` / `g,s,bh` | Start in the interceptor at a hyperjump arrival: galaxy, system, planet (and point of interest `i`, or `bh` for the black hole) |
 | `SKIES_GOTO_DIST=700` | With a point of interest: start this many metres from it instead of 3.5 km |
+| `SKIES_GOTO_ALT=300` | With a planet: start this many metres above its ground instead of in orbit |
 | `SKIES_COURSE=g,s,p...` | Course set at the start (same format) |
 | `SKIES_MAP=universe\|galaxy\|system\|log` | Open the star map at the start |
 | `SKIES_AUTO=jump` `SKIES_JUMP_AT=4` | Turn the nose to the course marker; hold J from this time (s) |
@@ -255,7 +260,7 @@ SKIES_AUTO=takeoff SKIES_FIXED_DT=0.1 SKIES_SHOTS=5,15,30 SKIES_EXIT_AFTER=30.2 
   hyperjump arrivals).
   Behaviour tests are in `tests/behaviour.rs`.
 - `crates/skies_game`: the window: rendering (`render/`, from Cozy Rally), the scenery
-  (`scene/`), the jet model (`models/`), HUD (`hud/`, with the star map in `hud/map.rs` and
+  (`scene/`, with the close-up ground of other worlds in `scene/surface.rs`), the jet model (`models/`), HUD (`hud/`, with the star map in `hud/map.rs` and
   the navigation overlay in `hud/nav.rs`), space around the planet (`space/`: backdrop
   bodies, points of interest, activities and the hyperjump), sound (`audio/`), cameras, input
   and particle effects.

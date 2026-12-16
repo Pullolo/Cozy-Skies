@@ -300,3 +300,119 @@ fn goes_where_it_points_in_space_relative_to_its_orbit() {
     assert!(r.a().rel_vel().length() < 3.0);
     assert!(drift < 60.0, "drifted {drift:.0} m");
 }
+
+#[test]
+fn comes_down_from_orbit_and_lands_on_another_world() {
+    // after a hyperjump to a planet: point 35 degrees down and boost, coast down through the
+    // air (the reference fades from the orbit to the ground, so the speed stays what it was
+    // relative to the orbit), level off low, slow to a hover and land on the legs
+    use skies_core::universe::{arrival, Place, Target, Universe, WorldKind};
+    let u = Universe::generate(7);
+    let mut checked = 0;
+    for p in 0..u.galaxies[0].systems[0].planets.len() {
+        let target = Target { galaxy: 0, system: 0, place: Place::Planet(p) };
+        let loc = u.arrival_loc(&target);
+        if u.planet(loc).relief.home || u.planet(loc).kind == WorldKind::Ocean {
+            continue;
+        }
+        let (pos, vel, fwd) = arrival(&u, &target, 500.0);
+        let mut r = Run::pad();
+        r.world.relief = u.planet(loc).relief;
+        r.world.traffic.clear();
+        r.world.place(pos, vel, fwd);
+        r.pilot = r.world.aircraft.controls;
+        r.pilot.gear_down = false;
+        let mut phase = 0;
+        let mut max_air_speed: f32 = 0.0;
+        r.fly(1500.0, |a, c| {
+            let up = planet::up_at(a.pos);
+            let h = level(a);
+            let agl = a.tele.radar_alt;
+            let alt = planet::altitude(a.pos);
+            if alt < 30_000.0 {
+                max_air_speed = max_air_speed.max(a.vel.length());
+            }
+            match phase {
+                0 => {
+                    // dive: boost to ~600 m/s relative to the orbit, then coast
+                    c.throttle = if a.rel_vel().length() < 600.0 { 1.0 } else { 0.0 };
+                    if alt < 25_000.0 {
+                        phase = 1;
+                    }
+                    (h * 35f32.to_radians().cos() - up * 35f32.to_radians().sin()).normalize()
+                }
+                1 => {
+                    // ease the dive out above the ground
+                    c.throttle = 0.3;
+                    let dive = if agl > 3000.0 { 15f32 } else { 0.0 };
+                    if agl < 2500.0 {
+                        phase = 2;
+                    }
+                    (h * dive.to_radians().cos() - up * dive.to_radians().sin()).normalize()
+                }
+                2 => {
+                    // brake to a hover
+                    c.throttle = 0.0;
+                    c.airbrake = a.tele.tas > 15.0;
+                    if a.tele.tas < 20.0 {
+                        phase = 3;
+                    }
+                    h
+                }
+                _ => {
+                    c.airbrake = false;
+                    c.gear_down = true;
+                    c.lift = if agl > 60.0 { -1.0 } else { -0.4 };
+                    if a.tele.on_ground {
+                        phase = 4;
+                    }
+                    h
+                }
+            }
+        });
+        let a = r.a();
+        println!("{:?} {}: landed {} after phase {phase}, max speed in the air {:.0} m/s, at {:.0} m elevation", u.planet(loc).kind, u.planet(loc).name, a.tele.on_ground, max_air_speed, a.tele.altitude);
+        assert!(a.tele.on_ground, "never landed (phase {phase}, agl {:.0})", a.tele.radar_alt);
+        assert!(max_air_speed < 1200.0, "came into the air at {max_air_speed:.0} m/s (orbital speed is ~2200)");
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn other_worlds_have_a_small_scale_surface() {
+    // the relief varies over hundreds of metres (not only the continents), smoothly
+    use skies_core::universe::{Place, Target, Universe};
+    let u = Universe::generate(7);
+    let t = Terrain::generate(7);
+    for p in 0..u.galaxies[0].systems[0].planets.len() {
+        let loc = u.arrival_loc(&Target { galaxy: 0, system: 0, place: Place::Planet(p) });
+        let rel = u.planet(loc).relief;
+        if rel.home {
+            continue;
+        }
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        let mut max_step: f32 = 0.0;
+        let start = std::time::Instant::now();
+        let base = glam::DVec3::new(0.3, 0.8, 0.5).normalize();
+        let east = base.cross(glam::DVec3::Y).normalize();
+        let mut prev = None;
+        for i in 0..2000 {
+            let u = (base * planet::RADIUS_F64 + east * (i as f64 * 5.0)).normalize();
+            let e = planet::relief_at(&t, &rel, u);
+            let g = e.water.map_or(e.ground, |w| w.max(e.ground));
+            assert!(g.is_finite());
+            lo = lo.min(g);
+            hi = hi.max(g);
+            if let Some(p) = prev {
+                max_step = max_step.max((g - p as f32).abs());
+            }
+            prev = Some(g);
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / 2000.0;
+        println!("{:?}: {:.0} m of relief over 10 km, steepest 5 m step {max_step:.1} m, {us:.1} us per sample", u.planet(loc).kind, hi - lo);
+        assert!(hi - lo > 20.0 || rel.seas, "flat: {:.1}", hi - lo);
+        assert!(max_step < 8.0, "cliff: {max_step:.1} m in 5 m");
+    }
+}

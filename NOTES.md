@@ -120,6 +120,20 @@ still weak, and what I would tune next.
   (`d' = 500 km * (d / 500 km)^0.4`, scaled by d'/d so they keep their apparent size), between
   the sky and the planet; each is lit from its own direction to the star, so neighbours show
   phases. Lighting in space follows the planet's shadow (no more night far from the planet).
+- **Surfaces of other worlds:** below 90 km over any world but home, a detailed ground patch
+  (`scene/surface.rs`) is drawn over the planet mesh (after a depth clear). It sits on the
+  cube-sphere lattice of the world, so it holds still as you fly: three nested levels with
+  30 m, 120 m and 480 m cells (about 1.4, 5.8 and 23 km half-width), the finer level cut out
+  of the coarser one and its rim stitched onto the coarser edges (no cracks), plus a skirt.
+  A worker thread rebuilds it (about 50 ms) when the eye has moved a few cells, and the old
+  patch stays on screen until the new one is ready. Props are scattered on a lattice fixed to
+  the planet, each cell with its own seed, so they don't move either: trees and boulders on
+  verdant and ocean worlds, hoodoos and shrubs in deserts, ice spires, basalt columns and
+  glowing vents on lava worlds, mushrooms and glowing crystals on toxic worlds; none in the
+  water or on steep slopes. The ground under it comes from `skies_core::planet::relief_detail`
+  (hills, rough ground, dune fields, mesa terraces, tuned per kind of world), which the
+  physics uses too, so what you see is what you land on. The planet mesh keeps using the
+  coarse relief (`relief_at_coarse`), so it stays smooth from orbit.
 
 ## How it was made
 
@@ -322,9 +336,10 @@ Interceptor and planet (`tests/ship.rs`, `tests/behaviour.rs`):
 
 ## What works weakly
 
-- **Other worlds have no close-up scenery.** You can fly down to them (the physics uses
-  their real relief), but below a few km you only see the coarse planet mesh (cells of about
-  6 km), so the ground looks faceted and does not match the collision surface exactly.
+- **Other worlds' close-up ground is plain geometry:** the surface patch has vertex colours
+  but no textures, a hard edge 23 km out where it meets the planet mesh (hidden by haze on
+  most worlds, visible from a few km up in clear air), and no clouds. Bright snow and salt
+  flats look washed out.
 - **The universe holds still:** planets don't orbit their stars and don't spin, the gas
   giants' storms don't move; only the points of interest go round their planets.
 - **The star map is keyboard and mouse only** (no gamepad navigation yet), and the jump has

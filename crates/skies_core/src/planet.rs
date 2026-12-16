@@ -293,6 +293,13 @@ pub struct Relief {
     pub mountains: f32,
     /// Liquid seas fill the basins (else dry basins / frozen plains at the same height)
     pub seas: bool,
+    /// Small-scale surface (other worlds; the home valley has its own terrain): amplitude of
+    /// the rolling hills (~3 km across, m), of the rough ground (~250 m, m), of the dune
+    /// ridges in the dry lowlands (m), and the step height of mesa terraces (m, 0 = none)
+    pub hills: f32,
+    pub rough: f32,
+    pub dunes: f32,
+    pub terrace: f32,
 }
 
 impl Default for Relief {
@@ -302,7 +309,7 @@ impl Default for Relief {
 }
 
 impl Relief {
-    pub const HOME: Relief = Relief { seed: 0, home: true, land: 0.07, mountains: 1.0, seas: true };
+    pub const HOME: Relief = Relief { seed: 0, home: true, land: 0.07, mountains: 1.0, seas: true, hills: 0.0, rough: 0.0, dunes: 0.0, terrace: 0.0 };
 
     fn offset(&self, k: f64) -> DVec3 {
         if self.seed == 0 {
@@ -354,8 +361,60 @@ pub fn elevation(t: &Terrain, u: DVec3) -> Elevation {
     relief_at(t, &Relief::HOME, u)
 }
 
+/// The small-scale surface of another world (m, added to `relief_elevation`): rolling hills,
+/// rough ground, dune fields in the dry lowlands and mesa terraces, at wavelengths of tens of
+/// metres to a few km. Too fine for the planet mesh; the surface renderer and the physics
+/// both use it (through `relief_at`).
+pub fn relief_detail(u: DVec3, r: &Relief, base: f32) -> f32 {
+    if r.home {
+        return 0.0;
+    }
+    let p = u * RADIUS_F64;
+    let off = r.offset(4.0) * 50.0;
+    let mut e = base;
+    // under the sea the floor only gets the gentle part
+    let land = smooth(-60.0, 40.0, base);
+    if r.hills > 0.0 {
+        let h = fbm3((p + off) / 3200.0, 4, 41 + r.seed);
+        e += h * r.hills * (0.35 + 0.65 * land);
+    }
+    if r.rough > 0.0 {
+        e += fbm3((p + off) / 260.0, 3, 53 + r.seed) * r.rough * land;
+    }
+    if r.dunes > 0.0 {
+        // dune fields in patches of lowland, ridges across a wind direction, warped
+        let field = smooth(0.0, 0.35, fbm3((p + off) / 7000.0, 2, 59 + r.seed)) * (1.0 - smooth(300.0, 900.0, base)) * land;
+        if field > 0.0 {
+            let warp = fbm3((p + off) / 1100.0, 2, 61 + r.seed) as f64;
+            let s = (p.x * 0.8 + p.z * 0.6 - p.y * 0.2) / 95.0 + warp * 5.0;
+            let ridge = 1.0 - (s.sin().abs() as f32);
+            e += ridge * ridge * r.dunes * field;
+        }
+    }
+    if r.terrace > 0.0 && e > 0.0 {
+        // stepped mesas where the region asks for them
+        let mask = smooth(-0.05, 0.25, fbm3((p + off) / 9000.0, 2, 67 + r.seed));
+        if mask > 0.0 {
+            let t = e / r.terrace;
+            let stepped = (t.floor() + smooth(0.6, 1.0, t.fract())) * r.terrace;
+            e += (stepped - e) * mask;
+        }
+    }
+    e - base
+}
+
 /// Ground and water elevation of a world (`elevation` for any relief)
 pub fn relief_at(t: &Terrain, r: &Relief, u: DVec3) -> Elevation {
+    let mut e = relief_at_coarse(t, r, u);
+    if !r.home {
+        e.ground += relief_detail(u, r, e.ground);
+        e.water = (r.seas && e.ground < SEA_LEVEL).then_some(SEA_LEVEL);
+    }
+    e
+}
+
+/// `relief_at` without the small-scale surface (for the whole-planet mesh)
+pub fn relief_at_coarse(t: &Terrain, r: &Relief, u: DVec3) -> Elevation {
     if !r.home {
         let ground = relief_elevation(u, r);
         let water = (r.seas && ground < SEA_LEVEL).then_some(SEA_LEVEL);
@@ -466,6 +525,17 @@ impl<'a> Ground<'a> {
         let u = self.dir(x, z);
         let (mx, mz) = map_of_dir(u);
         let d = (mx * mx + mz * mz).sqrt() as f32;
+        if d >= self.home_inner() && !self.relief.home {
+            // other worlds: the gradient of the (small-scale) relief; flat on water
+            let e = self.elevation(x, z);
+            if e.water.is_some_and(|w| w > e.ground) {
+                return up_at(Vec3::new(x, 0.0, z));
+            }
+            let s = 2.0;
+            let dx = self.height(x + s, z) - self.height(x - s, z);
+            let dz = self.height(x, z + s) - self.height(x, z - s);
+            return Vec3::new(-dx / (2.0 * s), 1.0, -dz / (2.0 * s)).normalize();
+        }
         let n_map = if d < self.home_inner() { self.terrain.normal(mx as f32, mz as f32) } else { Vec3::Y };
         let tangent = DQuat::from_rotation_arc(DVec3::Y, u);
         self.frame.dir_to_local((tangent * n_map.as_dvec3()).as_vec3()).normalize()
@@ -482,7 +552,7 @@ impl<'a> Ground<'a> {
         let e = relief_at(self.terrain, &self.relief, u);
         if e.water.is_some_and(|w| w > e.ground) {
             Surface::Water
-        } else if e.ground > 1500.0 {
+        } else if e.ground > 1500.0 || (!self.relief.home && self.normal(x, z).dot(up_at(Vec3::new(x, 0.0, z))) < 0.85) {
             Surface::Rock
         } else {
             Surface::Grass

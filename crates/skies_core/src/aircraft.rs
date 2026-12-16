@@ -218,6 +218,11 @@ pub struct Aircraft {
     /// and the vector drive work on the velocity relative to that orbit, so next to a station
     /// or in a gate field "stopped" means coasting along with it.
     pub ref_orbit: Option<Vec3>,
+    /// How much of the reference orbit's motion applies (the space factor at the last step):
+    /// it fades from the orbit in space to the ground in the air, and the craft's velocity
+    /// moves with it, so it comes down from orbit at the speed it flew relative to the orbit
+    /// and climbs back into orbit the same way
+    pub ref_blend: f32,
     /// Last applied controls (after G-LOC override)
     pub controls: ControlInputs,
     pub surfaces: SurfaceState,
@@ -293,6 +298,7 @@ impl Aircraft {
             rcs: Vec3::ZERO,
             rcs_torque: Vec3::ZERO,
             ref_orbit: None,
+            ref_blend: 0.0,
             params,
         };
         a.gear_cmd_prev = a.controls.gear_down;
@@ -326,8 +332,14 @@ impl Aircraft {
         }
     }
 
-    /// Velocity of the space flight reference at the craft's position (zero without one)
+    /// Velocity of the space flight reference at the craft's position (zero without one, and
+    /// in the air, where the craft flies relative to the ground)
     pub fn ref_vel(&self) -> Vec3 {
+        self.orbit_ref_vel() * atmosphere::space_factor(planet::altitude(self.pos))
+    }
+
+    /// Velocity of the reference orbit itself at the craft's position
+    fn orbit_ref_vel(&self) -> Vec3 {
         match self.ref_orbit {
             Some(n) => {
                 let r = self.pos - planet::centre();
@@ -741,9 +753,15 @@ impl Aircraft {
         // ------------------------------------------------------------- thrusters
         let m = p.mass;
         let gravity_world = planet::gravity(self.pos) * m;
-        // the reference orbit falls with the craft: relative to it, gravity is no force
+        // the reference orbit falls with the craft: relative to it, gravity is no force. It
+        // fades into the ground frame through the upper air, and carries the craft along
+        let blend = if self.ref_orbit.is_some() { atmosphere::space_factor(alt) } else { 0.0 };
+        if self.ref_orbit.is_some() && blend != self.ref_blend {
+            self.vel += self.orbit_ref_vel() * (blend - self.ref_blend);
+            self.ref_blend = blend;
+        }
         let v_ref = self.ref_vel();
-        let f_ref = if self.ref_orbit.is_some() { gravity_world } else { Vec3::ZERO };
+        let f_ref = gravity_world * blend;
         if let Some(th) = &p.thrusters {
             let (f, t, frac, tfrac) = Self::thrusters(th, &ctl, self.vel - v_ref, inv, f_body + inv * (gravity_world - f_ref), m, on_ground, self.tele.radar_alt, surfaces.gear);
             f_body += f;

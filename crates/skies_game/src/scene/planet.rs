@@ -204,7 +204,7 @@ fn build_face(t: &Terrain, relief: &Relief, look: &PlanetLook, face: usize) -> M
     for j in 0..n1 {
         for i in 0..n1 {
             let u = face_dir(face, i as f64 / N as f64 * 2.0 - 1.0, j as f64 / N as f64 * 2.0 - 1.0);
-            let e = planet::relief_at(t, relief, u);
+            let e = planet::relief_at_coarse(t, relief, u);
             let water = e.water.is_some_and(|w| w > e.ground);
             let h = if water { e.water.unwrap() } else { e.ground };
             pos.push(u * (RADIUS_F64 + h as f64));
