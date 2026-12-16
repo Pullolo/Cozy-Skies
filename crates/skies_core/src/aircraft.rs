@@ -213,6 +213,11 @@ pub struct Aircraft {
     pub rot: Quat,
     /// Body-frame angular velocity (rad/s)
     pub rates: Vec3,
+    /// Space flight reference: the normal of the circular orbit the craft flies relative to
+    /// (local frame), or none to fly relative to the planet. The thrusters' flight assist
+    /// and the vector drive work on the velocity relative to that orbit, so next to a station
+    /// or in a gate field "stopped" means coasting along with it.
+    pub ref_orbit: Option<Vec3>,
     /// Last applied controls (after G-LOC override)
     pub controls: ControlInputs,
     pub surfaces: SurfaceState,
@@ -287,6 +292,7 @@ impl Aircraft {
             vel_lo: Vec3::ZERO,
             rcs: Vec3::ZERO,
             rcs_torque: Vec3::ZERO,
+            ref_orbit: None,
             params,
         };
         a.gear_cmd_prev = a.controls.gear_down;
@@ -315,6 +321,26 @@ impl Aircraft {
             c.pos = rb.pos(c.pos);
             c.vel = rb.dir(c.vel);
         }
+        if let Some(n) = &mut self.ref_orbit {
+            *n = rb.dir(*n).normalize();
+        }
+    }
+
+    /// Velocity of the space flight reference at the craft's position (zero without one)
+    pub fn ref_vel(&self) -> Vec3 {
+        match self.ref_orbit {
+            Some(n) => {
+                let r = self.pos - planet::centre();
+                let v = (planet::gravity(self.pos).length() * r.length()).sqrt();
+                n.cross(r).normalize_or_zero() * v
+            }
+            None => Vec3::ZERO,
+        }
+    }
+
+    /// Velocity relative to the space flight reference
+    pub fn rel_vel(&self) -> Vec3 {
+        self.vel - self.ref_vel()
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -444,7 +470,8 @@ impl Aircraft {
 
     /// Thruster forces and torques (body frame). With the assist on, translation thrusters
     /// steer the velocity onto the nose (and onto the strafe / climb speed asked for), with a
-    /// feed-forward of every other force (`f_other`, body frame, gravity included), so the
+    /// feed-forward of every other force (`f_other`, body frame, gravity included unless the
+    /// velocity is relative to a free-falling reference orbit), so the
     /// craft flies where it points within the thrusters' strength; slow with the throttle
     /// closed it holds a hover. Off: the inputs fire the thrusters directly (Newtonian).
     #[allow(clippy::too_many_arguments)]
@@ -714,8 +741,11 @@ impl Aircraft {
         // ------------------------------------------------------------- thrusters
         let m = p.mass;
         let gravity_world = planet::gravity(self.pos) * m;
+        // the reference orbit falls with the craft: relative to it, gravity is no force
+        let v_ref = self.ref_vel();
+        let f_ref = if self.ref_orbit.is_some() { gravity_world } else { Vec3::ZERO };
         if let Some(th) = &p.thrusters {
-            let (f, t, frac, tfrac) = Self::thrusters(th, &ctl, self.vel, inv, f_body + inv * gravity_world, m, on_ground, self.tele.radar_alt, surfaces.gear);
+            let (f, t, frac, tfrac) = Self::thrusters(th, &ctl, self.vel - v_ref, inv, f_body + inv * (gravity_world - f_ref), m, on_ground, self.tele.radar_alt, surfaces.gear);
             f_body += f;
             t_body += t;
             self.rcs = frac;
@@ -727,6 +757,30 @@ impl Aircraft {
         let (v, e) = two_sum(self.vel, f_world / m * dt + self.vel_lo);
         self.vel = v;
         self.vel_lo = e;
+        // vector drive (space, assist on): the velocity relative to the reference swings onto
+        // the nose, keeping its speed, so the craft goes where it points; slow translation
+        // (hover, strafe) is left to the thrusters
+        if let Some(th) = &p.thrusters {
+            let space = atmosphere::space_factor(alt);
+            if ctl.assist && !on_ground && space > 0.0 && th.vector_tau > 0.0 {
+                let rel = self.vel - v_ref;
+                let speed = rel.length();
+                let w = space * ((speed - 0.5 * th.hover_speed) / th.hover_speed).clamp(0.0, 1.0);
+                if w > 0.0 {
+                    let fwd = self.rot * Vec3::NEG_Z;
+                    let d = rel / speed;
+                    // flying backwards stays backwards (it was braked or pushed there)
+                    let to = if d.dot(fwd) >= -0.5 { fwd } else { -fwd };
+                    let ang = d.dot(to).clamp(-1.0, 1.0).acos();
+                    if ang > 1e-4 {
+                        let turn = ang * (1.0 - (-dt / th.vector_tau).exp()) * w;
+                        let axis = d.cross(to).normalize_or(self.rot * Vec3::X);
+                        self.vel = v_ref + Quat::from_axis_angle(axis, turn) * rel;
+                        self.vel_lo = Vec3::ZERO;
+                    }
+                }
+            }
+        }
         let (q, e) = two_sum(self.pos, (self.vel + self.vel_lo) * dt + self.pos_lo);
         self.pos = q;
         self.pos_lo = e;

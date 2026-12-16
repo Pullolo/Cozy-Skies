@@ -134,6 +134,10 @@ impl World {
         a.rot = Quat::from_mat3(&glam::Mat3::from_cols(right, up2, -f)).normalize();
         a.controls.throttle = 0.0;
         a.engine.throttle = 0.0;
+        // coasting near orbital speed: fly relative to that orbit (see `Aircraft::ref_orbit`)
+        let r = p - crate::planet::centre();
+        let circ = (crate::planet::gravity(p).length() * r.length()).sqrt();
+        a.ref_orbit = (a.vel.length() > 0.5 * circ).then(|| r.cross(a.vel).normalize()).filter(|n| n.is_finite());
         self.aircraft = a;
         self.prev_pos = self.aircraft.pos;
         self.prev_rot = self.aircraft.rot;

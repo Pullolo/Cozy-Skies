@@ -96,8 +96,9 @@ fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
 }
 
 pub(super) fn speed(h: &Hud, p: &mut Painter) {
-    // in thin air the interceptor shows its true speed (orbital speed in space)
-    let kmh = if h.ship() && h.space() > 0.3 { h.a.vel.length() * 3.6 } else { h.a.tele.ias * 3.6 };
+    // in thin air the interceptor shows its true speed; in space the speed relative to the
+    // orbit it flies in (the orbital speed itself is in the orbit readout below)
+    let kmh = if h.ship() && h.space() > 0.3 { h.a.rel_vel().length() * 3.6 } else { h.a.tele.ias * 3.6 };
     vertical(
         h,
         p,

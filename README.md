@@ -72,12 +72,13 @@ goes where the nose points.
 
 | Keyboard and mouse | |
 |---|---|
-| Mouse | Point the nose |
+| Mouse | Point the nose (the ship goes where you look) |
+| Arrows | Up / Down pitch the aim too |
 | W / S | Main drive throttle (hold W at 100 % for boost) |
 | Space / Left Shift | Thrust up / down: lift off, hover, land |
 | Q / E | Strafe left / right |
-| A / D | Roll |
-| F | Flight assist on / off |
+| A / D | Roll (in space the whole view rolls with the ship) |
+| F | Flight assist on / off (off: Newtonian drift) |
 | B (hold) | Retro thrust (and brakes on the ground) |
 | G | Landing legs |
 | L | G limiter on / off |
@@ -148,18 +149,26 @@ drift, so the ship goes where it points, like an arcade fighter, and in the air 
 turns by itself. Turns are fast (a 90° change of direction in about 5 s at 8–9 g in the
 air, a 90° nose flip in about 1.1 s in space).
 
+**In space** the ship simply goes where you look: the vector drive swings the flight path
+onto the nose within about a second, keeping the speed. Speeds are relative to the orbit you
+arrived in, so next to a station or in a gate field "stopped" (0 on the speed tape, B to
+brake) means coasting along with it, and boosting towards a gate takes you to the gate. The
+orbital speed itself is in the readout below the centre. A / D roll the view with the ship.
+
 **To orbit:** point about 35° up and boost (hold W at full throttle). Watch the readout
 below the centre: AP (apoapsis) climbs. At about 100 km apoapsis, cut the throttle (S), press
 **F to switch the assist off** and let the ship coast up. Near the top (vertical speed close
 to zero), switch the assist back on, point the nose along the horizon in the direction of
 travel and boost until PE (periapsis) is above 85 km: you are in orbit. ORBIT shows the
-period (about 35 minutes). With the assist on the ship keeps flying where it points, which in
-orbit means following the curve of the planet only when the nose follows it, so cruise in
-orbit with the assist off and use it for manoeuvres.
+period (about 35 minutes). A climb from home has no orbit to fly relative to, so with the
+assist on the ship keeps flying straight where it points (it follows the curve of the planet
+only when the nose does): cruise in orbit with the assist off and use it for manoeuvres.
+After a hyperjump the assist is on and flies relative to the arrival orbit, which costs
+nothing.
 
 Above 85 km there is no air: no lift, no drag, the fog and the sky fade to black, the stars
-come out and the planet's limb glows. The speed tape shows true speed there (and the
-altitude tape kilometres above 20 km).
+come out and the planet's limb glows. The speed tape shows true speed there, relative to
+the arrival orbit after a hyperjump (and the altitude tape kilometres above 20 km).
 
 ### Travelling: star map and hyperjump
 

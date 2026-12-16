@@ -71,7 +71,13 @@ varying vec3 v_normal;
 varying vec3 v_world;
 varying vec3 v_shadow;
 varying float v_ao;
-uniform vec4 params6;  // z planet radius for the curvature bend (0 = off)
+uniform vec4 params6;  // z planet radius for the curvature bend (0 = off), w decal pull
+// shared with the fragment shader, so declared with its precision (GLSL ES needs them equal)
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+uniform highp vec3 cam_pos;
+#else
+uniform mediump vec3 cam_pos;
+#endif
 "#,
     wind_fn!(),
     bend_fn!(),
@@ -109,6 +115,8 @@ void main() {
     } else {
         v_shadow = vec3(0.0);
     }
+    // ground decals: slide along the view ray towards the eye (same pixel, nearer depth)
+    w.xyz += (cam_pos - w.xyz) * params6.w;
     gl_Position = view_proj * w;
     gl_Position.z -= params3.x * gl_Position.w;
 }

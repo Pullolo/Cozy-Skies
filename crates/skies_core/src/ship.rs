@@ -4,8 +4,9 @@
 //! Control is meant to be simple and immediate: the mouse points the nose (the `ShipControl`
 //! turns the craft at its full rotation rate, without overshoot), the throttle drives the
 //! main engine, and the flight assist (in the physics step, see `Aircraft::thrusters`)
-//! kills drift so the craft goes where it points, holds a hover when slow, and in orbit
-//! costs nothing (a circular orbit needs no thrust).
+//! kills drift so the craft goes where it points and holds a hover when slow. In space the
+//! vector drive swings the velocity onto the nose outright, relative to the orbit the craft
+//! arrived in (`Aircraft::ref_orbit`), so a station or a gate field stays put around it.
 use crate::aircraft::{Aircraft, ControlInputs};
 use crate::atmosphere;
 use crate::params::{deg, wing_normal, AircraftParams, Control, GearDef, HullPoint, SurfaceDef, ThrusterParams};
@@ -128,6 +129,7 @@ pub fn interceptor() -> AircraftParams {
         strafe_speed: 25.0,
         climb_speed: 22.0,
         hover_speed: 30.0,
+        vector_tau: 0.22,
     });
     p
 }
@@ -149,11 +151,14 @@ pub struct ShipControl {
     pub limit: bool,
     /// The nose direction actually commanded (after the G protection), for the HUD
     pub nose_cmd: Vec3,
+    /// In space: the "up" the wings line up with (the aim frame's, which A/D roll), so the
+    /// craft takes the whole attitude of the view. None: A/D command a roll rate directly.
+    pub up_cmd: Option<Vec3>,
 }
 
 impl Default for ShipControl {
     fn default() -> Self {
-        ShipControl { max_rate: Vec3::new(2.4, 1.8, 4.5), brake: 0.7, gain: 6.0, rate_gain: 14.0, limit: true, nose_cmd: Vec3::NEG_Z }
+        ShipControl { max_rate: Vec3::new(2.4, 1.8, 4.5), brake: 0.7, gain: 6.0, rate_gain: 14.0, limit: true, nose_cmd: Vec3::NEG_Z, up_cmd: None }
     }
 }
 
@@ -222,6 +227,12 @@ impl ShipControl {
             let k = (1.0 - fwd.dot(world_up).abs()).clamp(0.0, 1.0).sqrt();
             rot_err += fwd * roll_err * k * in_air;
         }
+        // space: the wings follow the aim frame's roll
+        let up_cmd = self.up_cmd.filter(|_| space > 0.0 && !a.tele.on_ground).map(|u| u - fwd * fwd.dot(u)).filter(|u| u.length() > 0.2).map(|u| u.normalize());
+        if let Some(u) = up_cmd {
+            let roll_err = up.cross(u).dot(fwd).atan2(up.dot(u));
+            rot_err += fwd * roll_err * space;
+        }
         let inv = a.rot.inverse();
         let mut e = inv * rot_err;
         // in dense air the nose doesn't skid round: yaw only trims small offsets, the bank
@@ -241,7 +252,7 @@ impl ShipControl {
             let braking = (2.0 * amax * err.abs()).sqrt();
             w_cmd[i] = err.signum() * (err.abs() * self.gain).min(braking).min(wmax);
         }
-        if roll_input.abs() >= 0.05 {
+        if roll_input.abs() >= 0.05 && up_cmd.is_none() {
             // body Z points aft: + roll (right wing down) is a negative Z rotation
             w_cmd.z = -roll_input * self.max_rate.z;
         }

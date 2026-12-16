@@ -391,6 +391,7 @@ const SKIN_P: DrawParams = DrawParams {
     cull_dist: 0.0,
     vertex_gloss: false,
     fog_max: 0.0,
+    pull: 0.0,
 };
 
 impl ShipModel {

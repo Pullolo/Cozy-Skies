@@ -494,11 +494,15 @@ pub struct DrawParams {
     pub vertex_gloss: bool,
     /// Upper limit for the fog amount (0 = none); for distant scenery with baked haze
     pub fog_max: f32,
+    /// Ground decals (runways, paint): move the vertices this fraction of the way towards
+    /// the eye. They stay on the same pixels but always win the depth test against the flat
+    /// ground under them at any distance, whatever the driver does with polygon offset
+    pub pull: f32,
 }
 
 impl Default for DrawParams {
     fn default() -> Self {
-        DrawParams { tint: [1.0; 4], unlit: 0.0, rim: 0.0, fog: true, gloss: 0.0, ao_y: [0.0, 0.0], depth_bias: 0.0, cast_shadow: true, receive_shadow: true, cull_dist: 0.0, vertex_gloss: false, fog_max: 0.0 }
+        DrawParams { tint: [1.0; 4], unlit: 0.0, rim: 0.0, fog: true, gloss: 0.0, ao_y: [0.0, 0.0], depth_bias: 0.0, cast_shadow: true, receive_shadow: true, cull_dist: 0.0, vertex_gloss: false, fog_max: 0.0, pull: 0.0 }
     }
 }
 
@@ -978,7 +982,7 @@ impl Gpu {
             params4: [texel_world, sbias, if p.vertex_gloss && !blended { 1.0 } else { 0.0 }, p.fog_max],
             // wetness + 2 = roads take it as well (see shader)
             params5: [wl.snow, wl.wetness + if wl.wet_roads { 2.0 } else { 0.0 }, wl.flash, wl.overcast],
-            params6: [if p.unlit > 0.5 { 0.0 } else { self.lights.len() as f32 }, env.night, self.bend, 0.0],
+            params6: [if p.unlit > 0.5 { 0.0 } else { self.lights.len() as f32 }, env.night, self.bend, p.pull],
             light_pos: std::array::from_fn(|i| self.lights.get(i).map_or([0.0; 4], |l| [l.pos.x, l.pos.y, l.pos.z, l.range])),
             light_dir: std::array::from_fn(|i| self.lights.get(i).map_or([0.0, -1.0, 0.0, 1.0], |l| [l.dir.x, l.dir.y, l.dir.z, l.cos_outer])),
             light_col: std::array::from_fn(|i| self.lights.get(i).map_or([0.0; 4], |l| [l.color[0], l.color[1], l.color[2], l.cos_inner])),

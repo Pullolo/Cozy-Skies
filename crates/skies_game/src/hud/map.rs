@@ -31,6 +31,8 @@ pub struct MapState {
     anim: f32,
     last_click: f32,
     time: f32,
+    /// Opened this frame: the M press that opened it must not close it again
+    fresh: bool,
 }
 
 pub enum MapAction {
@@ -90,7 +92,7 @@ fn place_label(space: &Space, t: &Target) -> &'static str {
 
 impl MapState {
     pub fn new() -> MapState {
-        MapState { open: false, level: Level::Universe, sel: 0, log: false, anim: 0.0, last_click: -1.0, time: 0.0 }
+        MapState { open: false, level: Level::Universe, sel: 0, log: false, anim: 0.0, last_click: -1.0, time: 0.0, fresh: false }
     }
 
     /// Open on the system the ship is in, with the course (or this planet) selected
@@ -103,6 +105,7 @@ impl MapState {
         let items = self.items(space);
         self.sel = nav.course.and_then(|c| items.iter().position(|t| *t == c)).or_else(|| items.iter().position(|t| t.place == Place::Planet(l.planet) && g == l.galaxy && s == l.system)).unwrap_or(0);
         self.anim = 0.0;
+        self.fresh = true;
     }
 
     fn go(&mut self, level: Level, sel: usize) {
@@ -157,6 +160,7 @@ impl MapState {
     pub fn frame(&mut self, space: &Space, nav: &Nav, pos: DVec3, dt: f32) -> Option<MapAction> {
         self.time += dt;
         self.anim += dt;
+        let fresh = std::mem::take(&mut self.fresh);
         let (sw, sh) = (screen_width(), screen_height());
         let k = (sw.min(sh) / 720.0).min(sw / 1100.0);
         let mut p = Painter::new();
@@ -210,7 +214,7 @@ impl MapState {
 
         // ------------------------------------------------------------ keys
         let n = items.len().max(1);
-        if is_key_pressed(KeyCode::M) {
+        if is_key_pressed(KeyCode::M) && !fresh {
             action = Some(MapAction::Close);
         } else if is_key_pressed(KeyCode::Escape) {
             if self.log {

@@ -226,7 +226,7 @@ fn hyperspace_arrivals_coast_next_to_their_target() {
         r.world.traffic.clear();
         r.world.place(pos, vel, fwd);
         r.pilot = r.world.aircraft.controls;
-        r.pilot.assist = false;
+        r.pilot.assist = true;
         r.pilot.gear_down = false;
         let a = r.world.aircraft.forward();
         assert!(a.dot(r.world.frame.dir_to_local(fwd.as_vec3())) > 0.999, "faces its course");
@@ -245,4 +245,58 @@ fn hyperspace_arrivals_coast_next_to_their_target() {
             assert!(o.periapsis > 140_000.0 && o.apoapsis < 160_000.0);
         }
     }
+}
+
+#[test]
+fn goes_where_it_points_in_space_relative_to_its_orbit() {
+    // next to a point of interest: boost to ~150 m/s relative, then swing the nose round;
+    // the flight path follows within a second, and braking stops it next to the field
+    use skies_core::universe::{arrival, Place, Target, Universe};
+    let u = Universe::generate(7);
+    let target = Target { galaxy: 0, system: 0, place: Place::Poi(0, 0) };
+    let (pos, vel, fwd) = arrival(&u, &target, 500.0);
+    let mut r = Run::pad();
+    r.world.relief = u.planet(u.arrival_loc(&target)).relief;
+    r.world.traffic.clear();
+    r.world.place(pos, vel, fwd);
+    assert!(r.a().ref_orbit.is_some(), "no reference orbit");
+    r.pilot = r.world.aircraft.controls;
+    r.pilot.gear_down = false;
+    assert!(r.pilot.assist);
+    let start = r.a().forward();
+    r.pilot.throttle = 1.0;
+    r.fly(8.0, |_, _| start);
+    r.pilot.throttle = 0.0;
+    let rel = r.a().rel_vel();
+    println!("relative speed after the boost: {:.0} m/s", rel.length());
+    assert!(rel.length() > 80.0, "slow boost: {:.0} m/s", rel.length());
+    assert!(rel.normalize().dot(start) > 0.999, "boost not along the nose");
+    // turn 90 degrees to the side (about the local up)
+    let side = planet::up_at(r.a().pos).cross(start).normalize();
+    let mut t_path = None;
+    for i in 0..(240 * 4) {
+        r.fly(DT, |_, _| side);
+        let v = r.a().rel_vel();
+        if t_path.is_none() && v.normalize().dot(side) > 5f32.to_radians().cos() {
+            t_path = Some(i as f32 * DT);
+        }
+    }
+    let speed = r.a().rel_vel().length();
+    println!("90 deg turn in space: flight path within 5 deg after {t_path:?} s, speed {speed:.0} m/s");
+    assert!(t_path.is_some_and(|t| t < 1.8), "path took {t_path:?}");
+    assert!((speed - rel.length()).abs() < 0.1 * rel.length(), "lost speed: {speed:.0}");
+    // brake: stops relative to the field and holds there
+    r.pilot.airbrake = true;
+    r.fly(20.0, |_, _| side);
+    r.pilot.airbrake = false;
+    let p0 = r.world.frame.to_planet(r.a().pos);
+    let (c0, _) = u.planet(u.arrival_loc(&target)).pois[0].orbit.state(500.0 + r.t as f64);
+    let t0 = r.t;
+    r.fly(30.0, |_, _| side);
+    let p1 = r.world.frame.to_planet(r.a().pos);
+    let (c1, _) = u.planet(u.arrival_loc(&target)).pois[0].orbit.state(500.0 + r.t as f64);
+    let drift = ((p1 - c1).length() - (p0 - c0).length()).abs();
+    println!("after braking: {:.1} m/s relative, {:.0} m from the field, distance change {drift:.0} m in {:.0} s", r.a().rel_vel().length(), (p1 - c1).length(), r.t - t0);
+    assert!(r.a().rel_vel().length() < 3.0);
+    assert!(drift < 60.0, "drifted {drift:.0} m");
 }

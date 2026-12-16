@@ -113,6 +113,9 @@ pub struct ThrusterParams {
     pub climb_speed: f32,
     /// Below this speed with the throttle closed the assist holds position (hover)
     pub hover_speed: f32,
+    /// Vector drive (space, assist on): time constant of the velocity swinging onto the
+    /// nose (s), 0 for none
+    pub vector_tau: f32,
 }
 
 /// All aircraft constants.

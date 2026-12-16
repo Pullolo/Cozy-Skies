@@ -363,7 +363,7 @@ async fn main() {
             world.rebased = None;
         }
         input.reset(world.aircraft.controls);
-        input.pilot.assist = false;
+        input.pilot.assist = true;
         input.pilot.gear_down = false;
         aim = Aim::new(world.aircraft.forward());
         cam.snap();
@@ -445,7 +445,7 @@ async fn main() {
                 Some(t) => {
                     arrive(t, &mut space, &mut world, &terrain, &mut gpu, &mut scene, &mut nav);
                     input.reset(world.aircraft.controls);
-                    input.pilot.assist = false;
+                    input.pilot.assist = true;
                     input.pilot.gear_down = false;
                 }
                 None => {
@@ -475,17 +475,26 @@ async fn main() {
             if !crashed {
                 aim = Aim::new(auto_pilot(kind, &world, &mut input, &mut auto_state, dt));
             }
-        } else if !paused {
+        } else if !paused && !map.open {
             aim.turn(act.aim);
+            let rolling = ship && space_f > 0.0 && input.pilot.roll.abs() > 0.02;
+            if ship {
+                // the ship flies the aim: arrow keys pitch it, A / D roll the view in space
+                aim.turn(Vec2::new(0.0, input.pilot.pitch * 1.6 * dt));
+                if rolling {
+                    aim.rot = (aim.rot * Quat::from_rotation_z(-input.pilot.roll * 2.2 * dt)).normalize();
+                }
+            }
             // the aim follows the flight path while the stick flies (or nobody does)
-            if !instructor || fc.overriding || act.stick_active || crashed {
+            if !instructor || (!ship && (fc.overriding || act.stick_active)) || crashed {
                 aim.follow(flight_path(&world.aircraft), 5.0, dt);
             }
             // no horizon to level to in space
-            if space_f < 0.5 {
+            if space_f < 0.5 && !rolling {
                 aim.level(dt);
             }
         }
+        sc.up_cmd = Some(aim.rot * Vec3::Y);
         let aim_dir = aim.dir();
 
         // ------------------------------------------------------------------ simulate
@@ -512,7 +521,7 @@ async fn main() {
                 arrive(arr.target, &mut space, &mut world, &terrain, &mut gpu, &mut scene, &mut nav);
                 last_arrival = Some(arr.target);
                 input.reset(world.aircraft.controls);
-                input.pilot.assist = false;
+                input.pilot.assist = true;
                 input.pilot.gear_down = false;
                 sc = ShipControl::default();
                 aim = Aim::new(world.aircraft.forward());
@@ -801,7 +810,7 @@ fn arrive(t: Target, space: &mut space::Space, world: &mut World, terrain: &Arc<
     let (p, v, f) = skies_core::universe::arrival(&space.uni, &t, space.clock);
     world.place(p, v, f);
     world.rebased = None;
-    world.aircraft.controls.assist = false;
+    world.aircraft.controls.assist = true;
     world.aircraft.controls.gear_down = false;
     if !space.at_home() {
         world.traffic.clear();

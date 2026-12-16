@@ -80,13 +80,31 @@ still weak, and what I would tune next.
   cancels sideways and vertical drift with feed-forward of every other force, holds a hover
   when slow with the throttle closed, and limits the sink near the ground with the legs
   down. `ShipControl` turns the nose to the mouse aim with braking-curve rate commands, banks
-  and pulls in the air (with G/alpha protection), and leaves the roll alone in space.
+  and pulls in the air (with G/alpha protection), and in space lines the wings up with the
+  aim frame, which A / D roll (so the chase view rolls with the ship and the mouse always
+  moves the nose across the screen).
+- **Space flight model ("it should just go where you look"):** above the air the vector
+  drive (`ThrusterParams::vector_tau`, 0.22 s) swings the velocity onto the nose, keeping its
+  speed. Velocities are taken relative to `Aircraft::ref_orbit`, the circular orbit the ship
+  was placed in (`World::place`, i.e. hyperjump arrivals); the assist then also leaves
+  gravity to that free-falling frame. So a gate field or a station stays put around a
+  stopped ship, and a 90° turn at 150 m/s takes about 1.4 s (test
+  `goes_where_it_points_in_space_relative_to_its_orbit`). Before this the arrival left the
+  assist off and the ship drifted along its orbit wherever it pointed, and A / D or the
+  arrow keys swung the aim back onto the drift (the jet's "stick overrides the aim" rule),
+  which read as broken steering. Without a reference orbit (a climb from home) speeds are
+  relative to the planet.
 - **Curved rendering:** the scenery is still modelled flat around home and bent onto the
   sphere in the vertex shader; the whole planet is a cube-sphere mesh coloured from the same
   relief as the physics, drawn first with its own deep depth range. The sky fades to black
   with altitude, with stars (fixed to the planet frame), a limb glow and a sun glare. HUD:
   assist state, SPACE / ATMO %, apoapsis / periapsis, orbital period, true speed in thin
-  air and the altitude in km above 20 km.
+  air (relative to the reference orbit in space) and the altitude in km above 20 km.
+- **Runway decals:** the paved surfaces and paint lie on ground that is exactly as flat as
+  they are, so they relied on polygon offset alone, which drivers implement differently
+  (reported as the runway clipping into the ground). They are now also pulled towards the
+  eye along the view ray in the vertex shader (`DrawParams::pull`, 0.2–0.3 % of the
+  distance): the same pixels, always in front of the ground at any distance.
 
 - **Universe and travel:** `skies_core::universe` generates a seeded catalogue: 4 galaxies,
   7–9 star systems each, 2–4 worlds per system (home: EMBERHOLD with MEADOWMERE, the home

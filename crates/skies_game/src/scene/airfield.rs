@@ -162,12 +162,15 @@ impl AirfieldLayer {
 
     /// Paved surfaces and paint (decals with polygon offset)
     pub fn draw_ground(&self, gpu: &mut Gpu, view: &View, env: &Environment, st: &mut Stats) {
-        let flat = DrawParams { cast_shadow: false, ..Default::default() };
+        // pulled towards the eye as well as offset: polygon offset alone is left to the
+        // driver, and some keep the runway under the (equally flat) ground beneath it
+        let flat = DrawParams { cast_shadow: false, pull: 0.002, ..Default::default() };
         gpu.set_polygon_offset(Some((-1.0, -4.0)));
         st.draw_mesh(gpu, &self.paved, view, env, &flat);
+        let paint = DrawParams { pull: 0.003, ..flat };
         gpu.set_polygon_offset(Some((-2.0, -8.0)));
-        st.draw_mesh(gpu, &self.paint, view, env, &flat);
-        st.draw_mesh(gpu, &self.joints, view, env, &DrawParams { cull_dist: 900.0, ..flat });
+        st.draw_mesh(gpu, &self.paint, view, env, &paint);
+        st.draw_mesh(gpu, &self.joints, view, env, &DrawParams { cull_dist: 900.0, ..paint });
         gpu.set_polygon_offset(None);
     }
 
