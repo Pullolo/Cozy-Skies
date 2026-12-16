@@ -96,7 +96,8 @@ fn vertical(h: &Hud, p: &mut Painter, t: &Tape) {
 }
 
 pub(super) fn speed(h: &Hud, p: &mut Painter) {
-    let kmh = h.a.tele.ias * 3.6;
+    // in thin air the interceptor shows its true speed (orbital speed in space)
+    let kmh = if h.ship() && h.space() > 0.3 { h.a.vel.length() * 3.6 } else { h.a.tele.ias * 3.6 };
     vertical(
         h,
         p,
@@ -124,13 +125,14 @@ pub(super) fn altitude(h: &Hud, p: &mut Painter) {
         &Tape {
             spine_x: SPINE_X,
             side: 1.0,
-            value: alt,
+            value: if alt > 20_000.0 { alt / 100.0 } else { alt },
             ppu: 0.5,
             minor: 20.0,
             major: 5,
             min_value: None,
             label: &|m| format!("{m:.0}"),
-            readout: format!("{:.0}", alt),
+            // above 20 km in kilometres (the tape scale shows hundreds of metres)
+            readout: if alt > 20_000.0 { format!("{:.1}K", alt / 1000.0) } else { format!("{:.0}", alt) },
             box_w: ALT_BOX_W,
             width: 72.0,
         },

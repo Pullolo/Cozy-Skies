@@ -3,7 +3,7 @@
 //! and a static-friction anchor so a braked aircraft stands perfectly still.
 use crate::airfield::Surface;
 use crate::params::{AircraftParams, GearDef};
-use crate::terrain::Terrain;
+use crate::planet::Ground;
 use glam::{Quat, Vec3};
 
 #[derive(Clone, Debug, Default)]
@@ -26,6 +26,14 @@ pub struct WheelState {
     pub contact_point: Vec3,
     /// Static-friction anchor (world)
     anchor: Option<Vec3>,
+}
+
+impl WheelState {
+    /// Move world-frame state into a re-based local frame
+    pub fn rebase(&mut self, rb: &crate::planet::Rebase) {
+        self.contact_point = rb.pos(self.contact_point);
+        self.anchor = self.anchor.map(|a| rb.pos(a));
+    }
 }
 
 /// Something notable that happened at a wheel this step
@@ -67,7 +75,7 @@ pub fn step(
     rot: Quat,
     vel: Vec3,
     omega_world: Vec3,
-    terrain: &Terrain,
+    terrain: &Ground,
     input: &GearInput,
     dt: f32,
     events: &mut Vec<WheelEvent>,
@@ -99,9 +107,7 @@ pub fn step(
         }
         let attach = pos + rot * g.attach;
         let ext_bottom = attach + down * (g.length + g.wheel_radius);
-        let ground = terrain.height(ext_bottom.x, ext_bottom.z);
-        let water = ground < terrain.water_level;
-        let surf_h = if water { terrain.water_level } else { ground };
+        let (surf_h, water) = terrain.contact(ext_bottom.x, ext_bottom.z);
         let cosv = (-down.y).max(0.25);
         let x = (surf_h - ext_bottom.y) / cosv;
         let was = w.contact;
@@ -116,7 +122,7 @@ pub fn step(
             w.spin += w.omega * dt;
             continue;
         }
-        let n = if water { Vec3::Y } else { terrain.normal(ext_bottom.x, ext_bottom.z) };
+        let n = if water { crate::planet::up_at(ext_bottom) } else { terrain.normal(ext_bottom.x, ext_bottom.z) };
         let contact = ext_bottom + Vec3::Y * (surf_h - ext_bottom.y);
         let r = contact - pos;
         let vc = vel + omega_world.cross(r);

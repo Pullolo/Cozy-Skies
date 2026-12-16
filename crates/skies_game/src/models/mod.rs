@@ -7,3 +7,4 @@ mod f35_parts;
 pub mod jet;
 mod loft;
 mod paint;
+pub mod ship;

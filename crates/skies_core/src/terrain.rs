@@ -29,6 +29,8 @@ pub struct Terrain {
     /// Lake ellipse radii (X, Z)
     pub lake_radius: Vec2,
     pub seed: u32,
+    /// Perfectly flat everywhere (flight-lab ground)
+    pub flat: bool,
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -51,6 +53,7 @@ impl Terrain {
             lake_center: Vec2::new(3300.0, -2700.0),
             lake_radius: Vec2::new(1500.0, 950.0),
             seed,
+            flat: false,
         };
         let mut h = vec![0.0f32; n * n];
         for j in 0..n {
@@ -78,6 +81,7 @@ impl Terrain {
             lake_center: Vec2::new(1e7, 1e7),
             lake_radius: Vec2::ONE,
             seed: 0,
+            flat: true,
         }
     }
 
@@ -93,6 +97,9 @@ impl Terrain {
     /// The analytic height function (before gridding). Defined everywhere, so the renderer
     /// can also use it for the distant scenery beyond the grid.
     pub fn natural(&self, x: f32, z: f32) -> f32 {
+        if self.flat {
+            return self.heights[0];
+        }
         let s = self.seed;
         let base = FIELD_ELEVATION;
         // valley elongated along the runway (east-west)

@@ -36,6 +36,8 @@ pub struct Actions {
     pub look: Vec2,
     /// Any stick / pedal input from a device this frame (pitch or roll)
     pub stick_active: bool,
+    /// Switch between the jet and the space interceptor
+    pub switch_craft: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -150,7 +152,9 @@ impl Input {
 
     /// Read the devices for this frame. `instructor`: the left pad stick aims instead of
     /// flying the surfaces directly.
-    pub fn update(&mut self, dt: f32, instructor: bool) -> Actions {
+    /// `ship`: the space interceptor's key map (Space / Shift up and down, Q / E strafe, F
+    /// flight assist) instead of the jet's (Q / E rudder, F flaps)
+    pub fn update(&mut self, dt: f32, instructor: bool, ship: bool) -> Actions {
         self.poll_pad();
         let pad = self.pad;
         let prev = self.pad_prev;
@@ -205,6 +209,15 @@ impl Input {
         c.roll = (self.key_roll + pad_roll).clamp(-1.0, 1.0);
         c.yaw = (self.key_yaw + pad_yaw).clamp(-1.0, 1.0);
         c.nose_steer = c.yaw;
+        if ship {
+            // Q / E strafe instead of the rudder; Space / Shift (pad: X / Y held... the
+            // right stick's vertical when not looking) climb and descend
+            c.strafe = c.yaw;
+            c.yaw = 0.0;
+            c.nose_steer = 0.0;
+            let vert = axis(KeyCode::LeftShift, KeyCode::Space) + if pad.down(PadButton::Lb) { 0.0 } else { dead(pad.ry) };
+            c.lift = vert.clamp(-1.0, 1.0);
+        }
         act.stick_active = c.pitch.abs() > 0.02 || c.roll.abs() > 0.02;
 
         // ------------------------------------------------------------------ levers
@@ -222,7 +235,11 @@ impl Input {
             c.gear_down = !c.gear_down;
         }
         if is_key_pressed(KeyCode::F) || pressed(PadButton::X) {
-            c.flaps = (c.flaps + 1) % 3;
+            if ship {
+                c.assist = !c.assist;
+            } else {
+                c.flaps = (c.flaps + 1) % 3;
+            }
         }
         let brake = key(KeyCode::B) || pad.down(PadButton::B);
         if self.parking && (c.throttle > 0.02 || brake) {
@@ -238,6 +255,7 @@ impl Input {
         act.toggle_help = is_key_pressed(KeyCode::H) || is_key_pressed(KeyCode::F1) || pressed(PadButton::Down);
         act.toggle_pause = is_key_pressed(KeyCode::P);
         act.trim = is_key_pressed(KeyCode::T);
+        act.switch_craft = is_key_pressed(KeyCode::Tab);
         self.pad_prev = pad;
         act
     }

@@ -93,6 +93,28 @@ pub struct HullPoint {
     pub scrape_ok: bool,
 }
 
+/// Reaction thrusters of a VTOL / space craft (none on a classic jet). Forces in newtons
+/// along body axes, torques in N m about body X (pitch), Y (yaw), Z (roll).
+#[derive(Clone, Debug)]
+pub struct ThrusterParams {
+    /// Belly lift thrusters (body +Y) and the dorsal ones pushing down
+    pub lift_up: f32,
+    pub lift_down: f32,
+    /// Lateral thrusters (each way, body X)
+    pub side: f32,
+    /// Fore / aft translation thrusters (each way, body Z): braking and the hover hold
+    pub retro: f32,
+    /// Attitude torque at full command
+    pub torque: Vec3,
+    /// Time constant of the flight assist's drift killer (s)
+    pub assist_tau: f32,
+    /// Strafe / climb speed asked for by full translation input with the assist on (m/s)
+    pub strafe_speed: f32,
+    pub climb_speed: f32,
+    /// Below this speed with the throttle closed the assist holds position (hover)
+    pub hover_speed: f32,
+}
+
 /// All aircraft constants.
 #[derive(Clone, Debug)]
 pub struct AircraftParams {
@@ -212,14 +234,17 @@ pub struct AircraftParams {
     pub limit_g: f32,
     pub limit_g_neg: f32,
     pub limit_alpha: f32,
+    // ------------------------------------------------------------------ space craft
+    /// Reaction thrusters: VTOL lift, translation and attitude control
+    pub thrusters: Option<ThrusterParams>,
 }
 
-fn deg(d: f32) -> f32 {
+pub(crate) fn deg(d: f32) -> f32 {
     d.to_radians()
 }
 
 /// Wing normal for a panel on `side` with dihedral `dih`
-fn wing_normal(side: f32, dih: f32) -> Vec3 {
+pub(crate) fn wing_normal(side: f32, dih: f32) -> Vec3 {
     // dihedral tilts each panel's normal inwards (towards the centre line)
     Vec3::new(-side * dih.sin(), dih.cos(), 0.0)
 }
@@ -450,6 +475,7 @@ impl Default for AircraftParams {
             limit_g: 9.0,
             limit_g_neg: -3.0,
             limit_alpha: deg(24.0),
+            thrusters: None,
         }
     }
 }

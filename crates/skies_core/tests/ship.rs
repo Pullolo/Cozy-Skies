@@ -1,0 +1,213 @@
+//! The space interceptor: VTOL hover, takeoff, responsive pointing, and a climb to orbit
+//! with the flight assist (the way a player would fly it).
+use glam::Vec3;
+use skies_core::aircraft::{Aircraft, ControlInputs};
+use skies_core::planet;
+use skies_core::ship::{interceptor, ShipControl};
+use skies_core::sim::{Spawn, World, DT};
+use skies_core::terrain::Terrain;
+use std::sync::Arc;
+
+struct Run {
+    world: World,
+    sc: ShipControl,
+    pilot: ControlInputs,
+    t: f32,
+}
+
+impl Run {
+    fn pad() -> Run {
+        let world = World::new(Arc::new(Terrain::generate(7)), interceptor(), Spawn::Pad);
+        let pilot = world.aircraft.controls;
+        Run { world, sc: ShipControl::default(), pilot, t: 0.0 }
+    }
+
+    fn air(alt: f32, speed: f32) -> Run {
+        let mut r = Run::pad();
+        r.world.frame = planet::Frame::default();
+        r.world.aircraft = Aircraft::new(interceptor(), Vec3::new(0.0, alt, 0.0), 90.0, speed);
+        r.world.aircraft.controls.gear_down = false;
+        r.pilot = r.world.aircraft.controls;
+        r.pilot.gear_down = false;
+        r
+    }
+
+    fn a(&self) -> &Aircraft {
+        &self.world.aircraft
+    }
+
+    /// Fly `secs` towards the aim `f` gives (called every step)
+    fn fly(&mut self, secs: f32, mut f: impl FnMut(&Aircraft, &mut ControlInputs) -> Vec3) {
+        let end = self.t + secs;
+        while self.t < end {
+            let aim = f(&self.world.aircraft, &mut self.pilot);
+            let c = self.sc.controls(&self.world.aircraft, &self.pilot, aim, DT);
+            self.world.update(DT, &c);
+            self.t += DT;
+            assert!(self.world.aircraft.crashed.is_none(), "crashed at {:.1} s", self.t);
+        }
+    }
+}
+
+fn level(a: &Aircraft) -> Vec3 {
+    let up = planet::up_at(a.pos);
+    let f = a.forward();
+    (f - up * f.dot(up)).normalize()
+}
+
+#[test]
+fn vertical_takeoff_and_hover() {
+    let mut r = Run::pad();
+    // stands still on its legs
+    r.fly(3.0, |a, _| level(a));
+    let alt0 = r.a().tele.altitude;
+    assert!(r.a().tele.on_ground, "not on the ground");
+    assert!(r.a().vel.length() < 0.05, "creeps: {}", r.a().vel.length());
+    // hold "up" for 4 s, then let go: climbs, then holds the height
+    r.fly(4.0, |a, p| {
+        p.lift = 1.0;
+        level(a)
+    });
+    let climbed = r.a().tele.altitude - alt0;
+    assert!(climbed > 40.0 && climbed < 110.0, "climbed {climbed:.1} m");
+    r.pilot.gear_down = false;
+    r.fly(3.0, |a, p| {
+        p.lift = 0.0;
+        level(a)
+    });
+    let h0 = r.a().tele.altitude;
+    let p0 = r.world.frame.to_planet(r.a().pos);
+    r.fly(20.0, |a, _| level(a));
+    let dh = r.a().tele.altitude - h0;
+    let drift = (r.world.frame.to_planet(r.a().pos) - p0).length();
+    println!("hover: climbed {climbed:.1} m, then height change {dh:.2} m, drift {drift:.2} m in 20 s");
+    assert!(dh.abs() < 1.0, "hover lost {dh:.2} m");
+    assert!(drift < 2.0, "hover drifted {drift:.2} m");
+    // and lands softly again
+    r.pilot.gear_down = true;
+    r.fly(14.0, |a, p| {
+        p.lift = -0.5;
+        level(a)
+    });
+    assert!(r.a().tele.on_ground, "did not land (agl {:.1})", r.a().tele.radar_alt);
+}
+
+#[test]
+fn points_quickly_and_turns_hard_in_the_air() {
+    // nose to an aim 90 degrees to the side: time until the nose is within 2 degrees
+    let mut r = Run::air(3000.0, 220.0);
+    r.pilot.throttle = 0.8;
+    let start = r.a().forward();
+    let aim = Vec3::Y.cross(start).normalize();
+    let mut t_nose = None;
+    let mut t_path = None;
+    let mut max_g: f32 = 0.0;
+    let mut overshoot: f32 = 0.0;
+    for i in 0..(240 * 12) {
+        r.fly(DT, |_, _| aim);
+        let a = r.a();
+        let off = a.forward().dot(aim).clamp(-1.0, 1.0).acos().to_degrees();
+        let path = a.vel.normalize().dot(aim).clamp(-1.0, 1.0).acos().to_degrees();
+        max_g = max_g.max(a.tele.nz);
+        if t_nose.is_none() && off < 2.0 {
+            t_nose = Some(i as f32 * DT);
+        }
+        if t_nose.is_some() {
+            // past the aim = the nose swings beyond it on the far side
+            let side = a.forward().dot(-start);
+            overshoot = overshoot.max(side.asin().to_degrees().max(0.0));
+        }
+        if t_path.is_none() && path < 5.0 {
+            t_path = Some(i as f32 * DT);
+        }
+    }
+    println!("90 deg turn at 790 km/h: nose {t_nose:?} s, flight path {t_path:?} s, max {max_g:.1} g, overshoot {overshoot:.1} deg");
+    // the G limiter keeps the nose near the flight path at this speed, so the nose and the
+    // path turn together, at about the 9 g the pilot can take
+    assert!(t_path.is_some_and(|t| t < 6.0), "path took {t_path:?}");
+    assert!(max_g < 10.0, "pulled {max_g:.1} g");
+    assert!(overshoot < 3.0);
+
+    // in space the nose snaps round: 90 degrees in well under 2 s, no overshoot
+    let mut r = Run::air(150_000.0, 200.0);
+    let start = r.a().forward();
+    let aim = Vec3::Y.cross(start).normalize();
+    let mut t_nose = None;
+    let mut overshoot: f32 = 0.0;
+    for i in 0..(240 * 4) {
+        r.fly(DT, |_, _| aim);
+        let a = r.a();
+        let off = a.forward().dot(aim).clamp(-1.0, 1.0).acos().to_degrees();
+        if t_nose.is_none() && off < 2.0 {
+            t_nose = Some(i as f32 * DT);
+        }
+        overshoot = overshoot.max(a.forward().dot(-start).asin().to_degrees().max(0.0));
+    }
+    println!("90 deg nose turn in space: {t_nose:?} s, overshoot {overshoot:.1} deg");
+    assert!(t_nose.is_some_and(|t| t < 1.6), "nose took {t_nose:?}");
+    assert!(overshoot < 2.0, "overshoot {overshoot:.1}");
+}
+
+#[test]
+fn climbs_to_orbit_by_pointing_and_boosting() {
+    // the player's way: take off, point 35 degrees up and boost; once the HUD's apoapsis
+    // reads 100 km, let go and coast along the flight path to the top; there point at the
+    // horizon and boost until orbit speed, then let go
+    let mut r = Run::pad();
+    r.fly(3.0, |a, p| {
+        p.lift = 1.0;
+        level(a)
+    });
+    r.pilot.lift = 0.0;
+    r.pilot.gear_down = false;
+    let mut phase = 0;
+    let mut t_orbit = 0.0;
+    r.fly(600.0, |a, p| {
+        let up = planet::up_at(a.pos);
+        let h = level(a);
+        let alt = a.tele.altitude;
+        if phase == 0 {
+            p.throttle = 1.0;
+            p.afterburner = true;
+            if planet::orbit(a.pos, a.vel).apoapsis > 100_000.0 {
+                phase = 1;
+            }
+            return (h * 35f32.to_radians().cos() + up * 35f32.to_radians().sin()).normalize();
+        }
+        if phase == 1 {
+            // coast to the top along the flight path, assist off (with it on the craft would
+            // fly straight on where it points)
+            p.assist = false;
+            p.throttle = 0.0;
+            p.afterburner = false;
+            if a.tele.vertical_speed < 30.0 {
+                phase = 2;
+            }
+            return a.vel.normalize();
+        }
+        if phase == 2 {
+            p.assist = true;
+            p.throttle = 1.0;
+            p.afterburner = true;
+            if a.vel.length() >= planet::orbit_speed(alt) {
+                phase = 3;
+            }
+        }
+        if phase == 3 {
+            p.throttle = 0.0;
+            p.afterburner = false;
+        }
+        // horizon, in the direction of travel
+        let v = a.vel - up * a.vel.dot(up);
+        v.normalize_or(h)
+    });
+    if phase == 3 {
+        t_orbit = r.t;
+    }
+    let a = r.a();
+    let o = planet::orbit(a.pos, a.vel);
+    println!("orbit after {:.0} s (phase {phase}): ap {:.1} km pe {:.1} km, period {:.0} s, alt {:.1} km", t_orbit, o.apoapsis / 1000.0, o.periapsis / 1000.0, o.period, a.tele.altitude / 1000.0);
+    assert_eq!(phase, 3, "never reached orbit speed");
+    assert!(o.periapsis > 85_000.0, "periapsis {:.0}", o.periapsis);
+    assert!(o.apoapsis < 140_000.0, "apoapsis {:.0}", o.apoapsis);
+}

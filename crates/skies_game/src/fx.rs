@@ -72,6 +72,20 @@ impl Fx {
         self.impact = 0.0;
     }
 
+    /// Follow the world's floating origin
+    pub fn rebase(&mut self, rb: &skies_core::planet::Rebase) {
+        for p in &mut self.parts {
+            p.pos = rb.pos(p.pos);
+            p.vel = rb.dir(p.vel);
+        }
+        for t in &mut self.trails {
+            for q in &mut t.points {
+                q.pos = rb.pos(q.pos);
+            }
+        }
+        self.wreck = self.wreck.map(|w| rb.pos(w));
+    }
+
     fn rand(&mut self) -> f32 {
         // xorshift32
         let mut x = self.rng;

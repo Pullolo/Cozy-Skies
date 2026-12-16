@@ -63,6 +63,30 @@ still weak, and what I would tune next.
 - **Aircraft model** (`models/`): a procedural F-35A look-alike (see below), with moving
   flaperons, stabilators, rudders, gear with doors, an animated nozzle and an emissive
   afterburner.
+- **Planet and space** (`skies_core/src/planet.rs`): the valley sits on a 600 km planet
+  (g 9.81 at the surface, low orbit about 2.2 km/s and 35 minutes). Gravity is the exact
+  central field; the atmosphere fades to vacuum between 60 and 85 km. The world uses a
+  floating origin: a local tangent frame under the player that re-bases every 250 m, so f32
+  keeps centimetres anywhere on the planet (`World::rebased` tells the game to move its
+  camera, aim and effects along). Away from home the ground is a procedural planet relief
+  (continents, mountain ranges, oceans) that blends into the home terrain between 30 and
+  55 km. Position and velocity are integrated with compensated (two-sum) f32 sums, so an
+  orbit holds its height to a few metres over a whole period.
+- **The Shrike interceptor** (`skies_core/src/ship.rs`, `models/ship.rs`): an original light
+  VTOL space fighter, 13.5 m, 8 t: a faceted wedge hull with sharp chines, short cranked
+  wings ending in thruster pods, outward-canted fins, a plasma drive (150 kN, 260 kN boost,
+  no density lapse) and three landing legs. Thrusters give lift (1.9 g up), strafe, retro and
+  attitude torque. Flight assist (in the physics step) makes it go where it points: it
+  cancels sideways and vertical drift with feed-forward of every other force, holds a hover
+  when slow with the throttle closed, and limits the sink near the ground with the legs
+  down. `ShipControl` turns the nose to the mouse aim with braking-curve rate commands, banks
+  and pulls in the air (with G/alpha protection), and leaves the roll alone in space.
+- **Curved rendering:** the scenery is still modelled flat around home and bent onto the
+  sphere in the vertex shader; the whole planet is a cube-sphere mesh coloured from the same
+  relief as the physics, drawn first with its own deep depth range. The sky fades to black
+  with altitude, with stars (fixed to the planet frame), a limb glow and a sun glare. HUD:
+  assist state, SPACE / ATMO %, apoapsis / periapsis, orbital period, true speed in thin
+  air and the altitude in km above 20 km.
 
 ## How it was made
 
@@ -190,6 +214,23 @@ limit and were resumed after the reset.
 - **Gamepad support on Linux is an opt-in cargo feature** because gilrs needs libudev
   headers (as in Cozy Rally).
 
+- **Floating origin rather than f64 everywhere.** Everything that existed (physics, gear,
+  camera, effects, shaders) is Y-up f32 around the origin. A tangent frame that follows the
+  player keeps all of it valid; only gravity, "up", altitude and the ground lookup became
+  planet-aware (`Ground` replaces `&Terrain` in the physics). The frame rotation itself is
+  f64, as are the orbit elements.
+- **The planet doesn't rotate** and the sun is fixed in the planet frame, so the home valley
+  keeps its afternoon light. Heading on the HUD is relative to the local frame, which drifts
+  slowly from true north on long trips.
+- **Flight assist means "fly where it points".** It cancels gravity across the nose too, so
+  with the assist on, a ship pointed at the horizon in orbit flies straight off along it. A
+  ballistic coast (climbing to apoapsis, cruising in orbit) needs the assist off (F). This
+  keeps the controls simple in the air (point and go), and makes switching the assist off a
+  deliberate "space mode" with real orbital mechanics.
+- **Scenery vs planet:** the detailed home scenery is drawn over the planet (after a depth
+  clear) while the eye is under 30 km and near home; the clouds under 15 km. Above that only
+  the planet mesh is drawn (about 4.7 km per vertex).
+
 ## Behaviour test results
 
 `cargo test --release --workspace`: all pass. The behaviour goals from the brief, with the
@@ -234,6 +275,18 @@ Other checks:
   aim (5°/s: under 4° behind sideways, 1.5° vertically), and a quick reversal (the new turn
   bites within 1.3 s, never below -2 g).
 
+Interceptor and planet (`tests/ship.rs`, `tests/behaviour.rs`):
+
+- Vertical takeoff: climbs 60 m on Space, then holds height within 0.02 m and drifts
+  0.02 m with the controls released.
+- In the air at full power: a 90° change of the flight path in 5.2 s at 8.6 g, coordinated
+  (no flat yawing), overshoot under 3°. In space a 90° nose turn takes 1.15 s with 0.9°
+  overshoot.
+- To orbit by pointing and boosting (35° climb until apoapsis 100 km, coast with the assist
+  off, circularise at the top): ends in a 104 × 99 km orbit.
+- A coasting circular orbit at 120 km stays within ±300 m for a full period and comes back
+  within 2 km of its starting point.
+
 ## What works weakly
 
 - **The model's stall is gentle and symmetric.** A wing drop happens only with sideslip, and
@@ -254,6 +307,14 @@ Other checks:
   and the afterburner flame uses flat colour bands (no additive blending).
 - **Wingtip vapour** needs over about 5 g and is subtle; there are no persistent contrails
   at altitude.
+
+- **Far from home the ground is only the coarse planet mesh** (about 4.7 km between
+  vertices), while the physics uses the analytic relief, so low flight far away can look a
+  few hundred metres off the ground or clip into it. The edge where the detailed scenery
+  ends shows as a line and a colour step when you fly above about 15 km.
+- **No re-entry heating, no ship sound of its own** (it reuses the jet's engine synth), no
+  docking or space targets yet.
+- **The orbit readouts are the only orbit aid:** no navball or orbit line on the HUD.
 
 ## What I would tune next
 

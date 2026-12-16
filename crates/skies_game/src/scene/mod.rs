@@ -11,6 +11,7 @@ mod clouds;
 mod land;
 mod lights;
 mod paint;
+pub mod planet;
 mod settle;
 mod terrain;
 mod trees;
@@ -173,21 +174,28 @@ impl Scene {
         }
     }
 
-    fn frame_env(&self) -> Environment {
-        Environment { time: self.time, ..self.env }
-    }
-
-    pub fn draw_shadow_casters(&self, gpu: &mut Gpu, light: &View) {
-        let env = self.frame_env();
+    /// The scenery is modelled flat in the home map frame: every draw bends it onto the
+    /// planet (`view` must come from `View::transformed` with the home-to-local placement,
+    /// and `env` must be in the home frame)
+    pub fn draw_shadow_casters(&self, gpu: &mut Gpu, light: &View, env: &Environment) {
+        let env = Environment { time: self.time, ..*env };
+        gpu.bend = skies_core::planet::RADIUS;
         self.field.draw_shadow_casters(gpu, light, &env, self.time);
         self.trees.draw_shadow_casters(gpu, light, &env);
         self.settle.draw_shadow_casters(gpu, light, &env);
+        gpu.bend = 0.0;
     }
 
-    pub fn draw_opaque(&self, gpu: &mut Gpu, view: &View) {
-        let env = self.frame_env();
-        let mut st = Stats::default();
+    /// Sky dome around the eye (local frame view and environment)
+    pub fn draw_sky(&self, gpu: &mut Gpu, view: &View, env: &Environment) {
+        let env = Environment { time: self.time, ..*env };
         gpu.draw_sky(&self.sky, view, &env, self.sky_top, self.sky_horizon);
+    }
+
+    pub fn draw_opaque(&self, gpu: &mut Gpu, view: &View, env: &Environment) {
+        let env = Environment { time: self.time, ..*env };
+        let mut st = Stats::default();
+        gpu.bend = skies_core::planet::RADIUS;
         self.terrain.draw(gpu, view, &env, &mut st);
         if let Some(w) = &self.terrain.water {
             gpu.draw_water(w, view, &env, mix(self.sky_horizon, self.sky_top, 0.4), self.water_shallow);
@@ -198,14 +206,17 @@ impl Scene {
         self.settle.draw_objects(gpu, view, &env, &mut st);
         self.trees.draw(gpu, view, &env, &mut st);
         self.field.draw_lights(gpu, view, &env, self.time, &mut st);
+        gpu.bend = 0.0;
         self.stats.set(st);
     }
 
     /// Translucent scenery (clouds); after the opaque world and the aircraft
-    pub fn draw_alpha(&self, gpu: &mut Gpu, view: &View) {
-        let env = self.frame_env();
+    pub fn draw_alpha(&self, gpu: &mut Gpu, view: &View, env: &Environment) {
+        let env = Environment { time: self.time, ..*env };
         let mut st = self.stats.get();
+        gpu.bend = skies_core::planet::RADIUS;
         self.clouds.draw(gpu, view, &env, &mut st);
+        gpu.bend = 0.0;
         self.stats.set(st);
     }
 }

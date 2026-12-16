@@ -11,6 +11,11 @@ brakes and nose-wheel steering, stepped at a fixed 240 Hz. By default you fly it
 **instructor mode**: point the mouse where you want to go, and an instructor flies the
 controls there, through the same physics, alpha/G limiter included.
 
+The world is a small planet (600 km radius) you can fly all the way around and leave: the
+air thins out to vacuum between 60 and 85 km, gravity is a real central field, and with
+enough speed you are in orbit. For that there is a second craft, the **Shrike**, a light
+VTOL space interceptor with thrusters and flight assist (Tab switches between the two).
+
 ## Build and run
 
 ```sh
@@ -53,6 +58,25 @@ is captured right away; Esc releases it, and a click captures it again.
 | T | Trim to the current stick (manual mode) |
 | P | Pause |
 | H or F1 | Help |
+| Tab | Switch to the space interceptor (and back) |
+
+**The interceptor (Shrike)** starts standing on the apron. It always flies by mouse aim: it
+goes where the nose points.
+
+| Keyboard and mouse | |
+|---|---|
+| Mouse | Point the nose |
+| W / S | Main drive throttle (hold W at 100 % for boost) |
+| Space / Left Shift | Thrust up / down: lift off, hover, land |
+| Q / E | Strafe left / right |
+| A / D | Roll |
+| F | Flight assist on / off |
+| B (hold) | Retro thrust (and brakes on the ground) |
+| G | Landing legs |
+| L | G limiter on / off |
+| C, R, P, H | Camera, reset (back to the pad), pause, help |
+
+On a gamepad the right stick's vertical axis is thrust up / down and X toggles the assist.
 
 | Gamepad (Xbox names) | |
 |---|---|
@@ -103,6 +127,31 @@ above about 3 km: a vapour cone flashes around it and the sonic boom cracks.
 
 A second aircraft flies a loop around the valley as a target to chase; the HUD marks it.
 
+### Flying the interceptor
+
+**Lift off and hover:** hold Space. The thrusters lift it, the gear comes up with G, and
+when you let go it holds its height and position (flight assist). Q / E slide it sideways,
+Shift lowers it. To land, lower the legs (G) and hold Shift: with the legs down the assist
+limits the sink rate near the ground, so it settles gently.
+
+**Flying:** throttle up (W) and point with the mouse. The assist kills sideways and vertical
+drift, so the ship goes where it points, like an arcade fighter, and in the air it banks into
+turns by itself. Turns are fast (a 90° change of direction in about 5 s at 8–9 g in the
+air, a 90° nose flip in about 1.1 s in space).
+
+**To orbit:** point about 35° up and boost (hold W at full throttle). Watch the readout
+below the centre: AP (apoapsis) climbs. At about 100 km apoapsis, cut the throttle (S), press
+**F to switch the assist off** and let the ship coast up. Near the top (vertical speed close
+to zero), switch the assist back on, point the nose along the horizon in the direction of
+travel and boost until PE (periapsis) is above 85 km: you are in orbit. ORBIT shows the
+period (about 35 minutes). With the assist on the ship keeps flying where it points, which in
+orbit means following the curve of the planet only when the nose follows it, so cruise in
+orbit with the assist off and use it for manoeuvres.
+
+Above 85 km there is no air: no lift, no drag, the fog and the sky fade to black, the stars
+come out and the planet's limb glows. The speed tape shows true speed there (and the
+altitude tape kilometres above 20 km).
+
 ## Flight lab (headless)
 
 `cargo run --release -p skies_core --example flightlab -- [scenario] [--csv DIR] [--plot cols] [-q]`
@@ -119,12 +168,13 @@ constants live in one place: `crates/skies_core/src/params.rs`.
 |---|---|
 | `SKIES_WINDOW=1600x720` | Window size |
 | `SKIES_SEED=7` | Terrain seed |
-| `SKIES_SPAWN=air\|approach\|runway27` | Start in the air, on approach or on the other runway end |
+| `SKIES_SPAWN=air\|approach\|runway27\|pad\|orbit\|high40` | Start in the air, on approach, on the other runway end, on the apron pad, in a 120 km circular orbit, or at 40 km (any number of km) |
+| `SKIES_SHIP=1` | Start in the space interceptor |
 | `SKIES_MANUAL=1` | Start in manual mode |
 | `SKIES_TRAFFIC=0` | No target aircraft |
 | `SKIES_CAM=chase\|cockpit\|orbit:yaw,pitch,dist\|fixed:ex,ey,ez,tx,ty,tz` | Camera |
 | `SKIES_FOV=40` | Field of view override (degrees) |
-| `SKIES_AUTO=takeoff\|turn\|dive\|chase\|land\|boom` | Scripted pilot through the normal inputs |
+| `SKIES_AUTO=takeoff\|turn\|dive\|chase\|land\|boom` | Scripted pilot through the normal inputs (interceptor: `hover`, `climb`, `turn`) |
 | `SKIES_SHOTS=3,9,13` `SKIES_SHOT_DIR=dir` | Screenshots at these simulation times |
 | `SKIES_FIXED_DT=0.05` `SKIES_EXIT_AFTER=20` | Fixed frame step and exit time (deterministic headless runs) |
 | `SKIES_HUD_DEMO=stall,grey,...` | Force HUD states for screenshots |

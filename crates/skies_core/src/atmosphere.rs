@@ -10,9 +10,16 @@ pub const SCALE_HEIGHT: f32 = 8500.0;
 /// Sea-level temperature (K)
 pub const T0: f32 = 288.15;
 
-/// Air density at altitude `h` metres above sea level (exponential model).
+/// Altitude where the air starts to fade out completely (m)
+pub const FADE_START: f32 = 60_000.0;
+/// Edge of space: no air at all above it (m)
+pub const SPACE: f32 = 85_000.0;
+
+/// Air density at altitude `h` metres above sea level (exponential model, faded to a hard
+/// vacuum between `FADE_START` and `SPACE`).
 pub fn density(h: f32) -> f32 {
-    RHO0 * (-h.max(-500.0) / SCALE_HEIGHT).exp()
+    let fade = ((SPACE - h) / (SPACE - FADE_START)).clamp(0.0, 1.0);
+    RHO0 * (-h.max(-500.0) / SCALE_HEIGHT).exp() * fade * fade * (3.0 - 2.0 * fade)
 }
 
 /// Density ratio sigma = rho / rho0
@@ -28,6 +35,11 @@ pub fn temperature(h: f32) -> f32 {
 /// Speed of sound (m/s)
 pub fn speed_of_sound(h: f32) -> f32 {
     (1.4 * 287.05 * temperature(h)).sqrt()
+}
+
+/// 0 in the air .. 1 in space (for visuals and instruments)
+pub fn space_factor(h: f32) -> f32 {
+    ((h - 30_000.0) / (SPACE - 30_000.0)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

@@ -192,7 +192,8 @@ fn traffic_flies_its_circuit() {
 
     let terrain = Arc::new(Terrain::generate(7));
     let mut world = World::new(terrain.clone(), AircraftParams::default(), Spawn::Runway(0));
-    world.traffic.push(Traffic::circuit(&terrain, AircraftParams::default(), 4500.0, 700.0));
+    let tr = Traffic::circuit(&world.ground(), AircraftParams::default(), 4500.0, 700.0);
+    world.traffic.push(tr);
     let mut visited = 0;
     let mut last = world.traffic[0].next;
     let mut min_agl = f32::MAX;
@@ -206,7 +207,7 @@ fn traffic_flies_its_circuit() {
         }
         let a = &t.aircraft;
         if a.tele.tas > 0.0 {
-            min_agl = min_agl.min(a.pos.y - terrain.height(a.pos.x, a.pos.z));
+            min_agl = min_agl.min(a.pos.y - world.ground().height(a.pos.x, a.pos.z));
             max_nz = max_nz.max(a.tele.nz);
         }
         assert!(a.crashed.is_none(), "traffic crashed");
@@ -448,4 +449,43 @@ fn instructor_reverses_a_turn_quickly() {
     }
     assert!(bite < 1.3, "the new turn took {bite:.2} s to bite");
     assert!(min_nz > -2.0, "pushed {min_nz:.1} g in the reversal");
+}
+
+/// Above the atmosphere, coasting at circular orbit speed stays in orbit for a whole period,
+/// through dozens of floating-origin re-bases, and comes back over the same spot.
+#[test]
+fn coasting_orbit_stays_circular() {
+    use skies_core::aircraft::Aircraft;
+    use skies_core::lab::flat_terrain;
+    use skies_core::params::AircraftParams;
+    use skies_core::planet;
+    use skies_core::sim::{Spawn, World};
+
+    let alt = 120_000.0;
+    let mut world = World::new(flat_terrain(), AircraftParams::default(), Spawn::Air { dist: 0.0, height: 500.0, speed: 100.0 });
+    world.frame = planet::Frame::default();
+    let v = planet::orbit_speed(alt);
+    world.aircraft = Aircraft::new(AircraftParams::default(), glam::Vec3::new(0.0, alt, 0.0), 90.0, v);
+    world.aircraft.controls.throttle = 0.0;
+    let start = world.frame.to_planet(world.aircraft.pos);
+    let o = planet::orbit(world.aircraft.pos, world.aircraft.vel);
+    let period = o.period;
+    assert!((period - 2020.0).abs() < 60.0, "period {period}");
+    let steps = (period * 240.0) as usize;
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    let mut c = world.aircraft.controls;
+    c.throttle = 0.0;
+    for i in 0..steps {
+        world.update(1.0 / 240.0, &c);
+        if i % 240 == 0 {
+            let a = planet::altitude(world.aircraft.pos);
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+    }
+    assert!(world.aircraft.crashed.is_none());
+    assert!(lo > alt - 300.0 && hi < alt + 300.0, "altitude {lo} .. {hi}");
+    let end = world.frame.to_planet(world.aircraft.pos);
+    let miss = (end - start).length();
+    assert!(miss < 2_000.0, "after one period {miss:.0} m from the start");
 }

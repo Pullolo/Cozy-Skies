@@ -153,6 +153,25 @@ const KEYS: &[(&str, &str, &str)] = &[
     ("RMB / CTRL HOLD", "FREE LOOK", ""),
 ];
 
+/// The space interceptor's keys
+const SHIP_KEYS: &[(&str, &str, &str)] = &[
+    ("MOUSE", "POINT THE NOSE", "IT GOES WHERE IT POINTS"),
+    ("W / S", "THROTTLE", "HOLD W AT 100%: BOOST"),
+    ("SPACE / SHIFT", "THRUST UP / DOWN", "LIFT OFF, HOVER, LAND"),
+    ("Q / E", "STRAFE LEFT / RIGHT", ""),
+    ("A / D", "ROLL", ""),
+    ("F", "FLIGHT ASSIST ON / OFF", "OFF: COAST FREELY (ORBITS)"),
+    ("B", "RETRO THRUST + BRAKES", ""),
+    ("G", "LANDING LEGS", ""),
+    ("TAB", "SWITCH TO THE JET", ""),
+    ("C", "CAMERA", ""),
+    ("R", "RESET", ""),
+    ("L", "G LIMITER ON / OFF", ""),
+    ("P", "PAUSE", ""),
+    ("TAB", "SWITCH TO THE INTERCEPTOR", ""),
+    ("RMB / CTRL HOLD", "FREE LOOK", ""),
+];
+
 const PAD: &[(&str, &str, &str)] = &[
     ("LEFT STICK", "AIM (INSTRUCTOR)", "STICK (MANUAL)"),
     ("RIGHT STICK X", "RUDDER", ""),
@@ -212,7 +231,7 @@ pub(super) fn help(h: &Hud, p: &mut Painter) {
     p.text("CONTROLS", vec2(r.x + pad, r.y + 26.0 * k), 15.0 * k, Align::Left, 0.0, key.width(1.6 * k));
     p.line(vec2(r.x + pad, r.y + 42.0 * k), vec2(r.x + r.w - pad, r.y + 42.0 * k), key.fade(0.3).width(1.0 * k));
     let top = r.y + 64.0 * k;
-    help_column(p, "KEYBOARD + MOUSE", KEYS, r.x + pad, top, 128.0 * k, k, white, key);
+    help_column(p, "KEYBOARD + MOUSE", if h.ship() { SHIP_KEYS } else { KEYS }, r.x + pad, top, 128.0 * k, k, white, key);
     let x2 = r.x + r.w * 0.5 + 6.0 * k;
     p.line(vec2(x2 - 18.0 * k, top - 6.0 * k), vec2(x2 - 18.0 * k, r.y + r.h - 40.0 * k), key.fade(0.2).width(1.0 * k));
     help_column(p, "GAMEPAD", PAD, x2, top, 150.0 * k, k, white, key);

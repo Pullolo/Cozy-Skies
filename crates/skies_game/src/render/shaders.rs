@@ -27,6 +27,32 @@ vec3 wind_offset(vec3 w, float weight, float t) {
     };
 }
 
+/// Planet curvature (vertex shaders): bends a point given in the home map frame (x, z along
+/// the surface, y height above the sphere) onto the sphere of radius R (`R <= 0` = off), and
+/// turns a normal with it. Must match `skies_core::planet::bend`.
+macro_rules! bend_fn {
+    () => {
+        r#"
+vec3 bend_pos(vec3 w, float R) {
+    float d = length(w.xz);
+    if (R <= 0.0 || d < 0.5) { return w; }
+    float phi = d / R;
+    float s = (R + w.y) * sin(phi) / d;
+    float h = sin(phi * 0.5);
+    return vec3(w.x * s, w.y * cos(phi) - 2.0 * R * h * h, w.z * s);
+}
+vec3 bend_dir(vec3 n, vec3 w, float R) {
+    float d = length(w.xz);
+    if (R <= 0.0 || d < 0.5) { return n; }
+    float phi = d / R;
+    vec3 k = vec3(w.z, 0.0, -w.x) / d;
+    float c = cos(phi);
+    return n * c + cross(k, n) * sin(phi) + k * dot(k, n) * (1.0 - c);
+}
+"#
+    };
+}
+
 pub const WORLD_VS: &str = concat!(
     "#version 100\n",
     r#"
@@ -45,8 +71,10 @@ varying vec3 v_normal;
 varying vec3 v_world;
 varying vec3 v_shadow;
 varying float v_ao;
+uniform vec4 params6;  // z planet radius for the curvature bend (0 = off)
 "#,
     wind_fn!(),
+    bend_fn!(),
     r#"
 void main() {
     vec4 c = in_color / 255.0;
@@ -60,6 +88,10 @@ void main() {
             n = normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.35 + 0.45 * weight));
         }
         c.a = 1.0;
+    }
+    if (params6.z > 0.0) {
+        n = bend_dir(n, w.xyz, params6.z);
+        w.xyz = bend_pos(w.xyz, params6.z);
     }
     v_world = w.xyz;
     v_normal = n;
@@ -286,16 +318,18 @@ attribute vec3 in_normal;
 attribute vec4 in_color;
 uniform mat4 view_proj;
 uniform mat4 model;
-uniform vec4 params; // z time, y sway enabled
+uniform vec4 params; // x planet radius (curvature bend, 0 = off), y sway enabled, z time
 varying float v_depth;
 "#,
     wind_fn!(),
+    bend_fn!(),
     r#"
 void main() {
     vec4 w = model * vec4(in_pos, 1.0);
     if (params.y > 0.5 && in_color.a < 254.5) {
         w.xyz += wind_offset(w.xyz, (255.0 - in_color.a) / 200.0, params.z);
     }
+    w.xyz = bend_pos(w.xyz, params.x);
     gl_Position = view_proj * w;
     v_depth = gl_Position.z * 0.5 + 0.5;
 }
@@ -342,7 +376,8 @@ uniform vec3 sun_dir;
 uniform vec3 sun_color;
 uniform vec4 params; // x out mode, y sun size, z glow strength, w time
 uniform vec4 params2; // x overcast, y lightning flash, z precipitation, w night
-uniform vec4 params3; // x aurora
+uniform vec4 params3; // x aurora, y space (0 in the air .. 1 above it), z sine of the horizon dip
+uniform mat4 star_mat; // local direction -> planet frame (stars are fixed there)
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
@@ -352,9 +387,42 @@ float vnoise(vec2 p) {
     return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
+vec3 star_field(vec3 d, float t) {
+    // stars on the six faces of a cube (fixed in the planet frame, so they don't swim)
+    vec3 a = abs(d);
+    vec2 uv;
+    float face;
+    if (a.x > a.y && a.x > a.z) { uv = d.yz / a.x; face = sign(d.x); }
+    else if (a.y > a.z) { uv = d.xz / a.y; face = 2.0 + sign(d.y); }
+    else { uv = d.xy / a.z; face = 4.0 + sign(d.z); }
+    vec3 col = vec3(0.0);
+    for (int k = 0; k < 2; k++) {
+        float sc = k == 0 ? 90.0 : 230.0;
+        vec2 g = uv * sc + face * 17.0;
+        vec2 cell = floor(g);
+        float h = hash(cell + float(k) * 41.0);
+        vec2 off = vec2(hash(cell + 1.7), hash(cell + 3.1)) - 0.5;
+        float r = length(fract(g) - 0.5 - off * 0.6);
+        float thr = k == 0 ? 0.965 : 0.93;
+        float bright = clamp((h - thr) / (1.0 - thr), 0.0, 1.0);
+        float star = step(thr, h) * smoothstep(0.14 + 0.08 * bright, 0.0, r) * (0.25 + bright * bright * 1.6);
+        vec3 tint = mix(vec3(0.75, 0.82, 1.0), vec3(1.0, 0.86, 0.7), hash(cell + 9.3));
+        col += tint * star * (k == 0 ? 1.0 : 0.45);
+    }
+    // milky way: a band of dust and faint stars
+    float band = exp(-pow(dot(d, normalize(vec3(0.3, 0.55, -0.78))) * 3.0, 2.0));
+    float dust = vnoise(uv * 11.0 + face * 5.0) * 0.6 + vnoise(uv * 31.0 + face * 3.0) * 0.4;
+    col += vec3(0.10, 0.10, 0.17) * band * (0.4 + dust);
+    col += vec3(0.16, 0.07, 0.14) * band * smoothstep(0.55, 0.9, vnoise(uv * 4.0 + face * 2.0)) * 0.6;
+    return col;
+}
+
 void main() {
     vec3 d = normalize(v_dir);
-    float y = d.y;
+    // the horizon sinks below level with altitude: grade the sky from the real horizon
+    float dip = params3.z;
+    float y = (d.y - dip) / (1.0 - dip);
+    float space = params3.y;
     float t = pow(clamp(y, 0.0, 1.0), 0.55);
     vec3 col = mix(sky_horizon, sky_top, t);
     // warm band right at the horizon, cool haze below it
@@ -402,6 +470,20 @@ void main() {
             col += ac * a * afade * au * 0.6;
         }
     }
+    if (space > 0.0) {
+        // thin air: the blue drains away upwards, leaving a glowing band on the horizon
+        float air = (1.0 - space);
+        float limb = exp(-max(y, 0.0) * mix(6.0, 55.0, space)) * smoothstep(-0.02, 0.004, y);
+        float sun_side = 0.55 + 0.45 * max(dot(normalize(vec3(d.x, 0.0, d.z) + 1e-4), normalize(vec3(sun_dir.x, 0.0, sun_dir.z) + 1e-4)), 0.0);
+        float lit = clamp(sun_dir.y * 4.0 + 0.6, 0.1, 1.0);
+        vec3 glow = mix(vec3(0.30, 0.55, 1.0), vec3(1.0, 0.62, 0.35), pow(sun_side, 6.0) * (1.0 - clamp(sun_dir.y * 3.0, 0.0, 1.0)) * 0.6) * lit * sun_side;
+        col = col * air * air + glow * limb * (0.35 + 0.65 * space);
+        vec3 sd = (star_mat * vec4(d, 0.0)).xyz;
+        float stars = space * space * (1.0 - limb) * smoothstep(-0.05, 0.02, y);
+        col += star_field(normalize(sd), params.w) * stars;
+        glow = sun_color * (pow(s, 400.0) * 1.5 + pow(s, 40.0) * 0.18) * space;
+        col += glow;
+    }
     col = mix(col, disc_col, disc);
     // overcast / rain cloud deck: soft billows on a plane above, drifting with time
     float oc = params2.x;
@@ -431,15 +513,20 @@ void main() {
 
 /// Opaque stylised water: vertex waves, fresnel sky tint, depth colour, shoreline foam, sparkles.
 /// Vertex colour alpha = water depth (0..4 m mapped to 0..255).
-pub const WATER_VS: &str = r#"#version 100
+pub const WATER_VS: &str = concat!(
+    r#"#version 100
 attribute vec3 in_pos;
 attribute vec3 in_normal;
 attribute vec4 in_color;
 uniform mat4 view_proj;
 uniform vec4 params; // x fog, y out mode, z time, w wave amp
+uniform vec4 params2; // x planet radius (curvature bend, 0 = off)
 varying vec4 v_color;
 varying vec3 v_world;
 varying vec3 v_normal;
+"#,
+    bend_fn!(),
+    r#"
 void main() {
     vec3 p = in_pos;
     float t = params.z;
@@ -451,12 +538,14 @@ void main() {
     // analytic normal
     float dx = 0.21 * cos(p.x * 0.21 + t * 1.3) * cos(p.z * 0.17 + t * 0.9) + 0.37 * 0.5 * cos((p.x + p.z) * 0.37 - t * 1.9);
     float dz = -0.17 * sin(p.x * 0.21 + t * 1.3) * sin(p.z * 0.17 + t * 0.9) + 0.37 * 0.5 * cos((p.x + p.z) * 0.37 - t * 1.9);
-    v_normal = normalize(vec3(-dx * amp, 1.0, -dz * amp));
+    v_normal = bend_dir(normalize(vec3(-dx * amp, 1.0, -dz * amp)), p, params2.x);
+    p = bend_pos(p, params2.x);
     v_world = p;
     v_color = in_color / 255.0;
     gl_Position = view_proj * vec4(p, 1.0);
 }
-"#;
+"#
+);
 
 pub const WATER_FS: &str = concat!(
     frag_header!(),
@@ -684,6 +773,69 @@ void main() {
     float vig = clamp(1.0 - dot(p, p) * grade.z * 2.0, 0.0, 1.0);
     c *= mix(vec3(0.78, 0.7, 0.76), vec3(1.0), vig);
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+"#
+);
+
+/// The whole planet seen from afar: a coarse sphere mesh in the planet frame (vertex colour =
+/// ground / ocean colour, alpha = 255 water), lit by the sun with a soft terminator, hazed by
+/// the atmosphere towards the limb and with distance, and a little light on the night side.
+pub const PLANET_VS: &str = r#"#version 100
+attribute vec3 in_pos;
+attribute vec3 in_normal;
+attribute vec4 in_color;
+uniform mat4 view_proj;
+uniform mat4 model;
+varying vec4 v_color;
+varying vec3 v_normal;
+varying vec3 v_pos;
+void main() {
+    v_color = in_color / 255.0;
+    v_normal = in_normal;
+    v_pos = in_pos;
+    gl_Position = view_proj * (model * vec4(in_pos, 1.0));
+}
+"#;
+
+pub const PLANET_FS: &str = concat!(
+    frag_header!(),
+    r#"
+varying vec4 v_color;
+varying vec3 v_normal;
+varying vec3 v_pos;
+uniform vec3 sun_dir;    // planet frame
+uniform vec3 cam_pos;    // planet frame (relative to the centre)
+uniform vec3 fog_color;
+uniform vec4 params;     // x out mode, y haze density near the ground (fog per m), z space, w radius
+void main() {
+    vec3 n = normalize(v_normal);
+    vec3 up = normalize(v_pos);
+    vec3 to_cam = cam_pos - v_pos;
+    float dist = length(to_cam);
+    vec3 v = to_cam / dist;
+    float sun = dot(up, sun_dir);
+    float day = smoothstep(-0.12, 0.18, sun);
+    float diff = max(dot(n, sun_dir), 0.0);
+    float water = step(0.5, v_color.a);
+    vec3 base = v_color.rgb;
+    // lit like the scenery: sun plus a sky ambient (night keeps a faint blue)
+    vec3 col = base * (diff * 1.0 * vec3(1.05, 0.97, 0.86) + vec3(0.42, 0.47, 0.56) * day) + base * vec3(0.02, 0.025, 0.05);
+    // sun glint on the oceans
+    vec3 h = normalize(sun_dir + v);
+    col += water * pow(max(dot(n, h), 0.0), 60.0) * 0.9 * day * vec3(1.0, 0.95, 0.85);
+    // atmosphere: a blue veil thickening towards the limb, warm at the terminator
+    float mu = clamp(dot(up, v), 0.0, 1.0);
+    float path = 1.0 / (mu + 0.08);
+    float veil = 1.0 - exp(-path * 0.10);
+    vec3 air = mix(vec3(0.34, 0.55, 0.95), vec3(1.0, 0.55, 0.3), smoothstep(0.35, 0.0, sun) * smoothstep(-0.2, 0.05, sun));
+    // seen from inside the atmosphere the scenery's own haze does this job
+    float from_space = 0.2 + 0.8 * params.z;
+    col = mix(col, air * (0.15 + 0.95 * day), veil * (0.25 + 0.75 * day) * from_space);
+    // haze with distance when low (matches the scenery's fog), fading out with altitude
+    float fog = 1.0 - exp(-dist * params.y);
+    col = mix(col, fog_color * (0.2 + 0.8 * day), fog * (1.0 - params.z));
+    float a = params.x > 0.5 ? 0.0 : 1.0;
+    gl_FragColor = vec4(col, a);
 }
 "#
 );

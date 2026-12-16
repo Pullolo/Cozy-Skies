@@ -29,10 +29,12 @@ pub(super) fn draw(h: &Hud, p: &mut Painter) {
 
     // ---------------------------------------------------------------- above the speed tape
     left(p, &format!("G {:.1}", t.nz_smooth), row_above(1.0), T_DATA * 1.12, ink);
-    left(p, &format!("α {:.1}", t.alpha.to_degrees()), row_above(0.0), T_DATA, ink);
+    if !h.ship() || (t.tas > 40.0 && h.space() < 0.5) {
+        left(p, &format!("α {:.1}", t.alpha.to_degrees()), row_above(0.0), T_DATA, ink);
+    }
 
     // ---------------------------------------------------------------- below the speed tape
-    if t.mach >= 0.5 {
+    if t.mach >= 0.5 && h.space() < 0.5 {
         left(p, &format!("M {:.2}", t.mach), row_below(0.0), T_DATA, ink);
     }
     left(p, &format!("MAX {:.1}", t.nz_max.max(1.0)), row_below(1.0), T_SMALL, dim);
@@ -48,11 +50,11 @@ pub(super) fn draw(h: &Hud, p: &mut Painter) {
     } else {
         rows.push(("GEAR UP".into(), dim));
     }
-    if a.controls.flaps > 0 {
+    if a.controls.flaps > 0 && !h.ship() {
         rows.push((format!("FLAPS {}", a.controls.flaps), ink));
     }
     if a.surfaces.airbrake > 0.05 {
-        rows.push(("SPD BRK".into(), ink));
+        rows.push((if h.ship() { "RETRO" } else { "SPD BRK" }.into(), ink));
     }
     if a.controls.wheel_brake > 0.05 && t.on_ground {
         rows.push(("BRAKE".into(), ink));
@@ -70,9 +72,10 @@ pub(super) fn draw(h: &Hud, p: &mut Painter) {
         let lit = a.engine.ab > 0.95 || h.blink(6.0, 0.5);
         let ab_ink = if lit { ink } else { ink.fade(0.35) };
         let y = row_above(0.0);
-        let w = super::font::text_width("AB", T_DATA);
+        let label = if h.ship() { "BOOST" } else { "AB" };
+        let w = super::font::text_width(label, T_DATA);
         let r = h.rect(COL_R - w - 8.0, y - T_DATA * 0.5 - 4.0, COL_R, y + T_DATA * 0.5 + 4.0);
-        p.text("AB", r.center(), T_DATA * k, Align::Center, 0.0, ab_ink);
+        p.text(label, r.center(), T_DATA * k, Align::Center, 0.0, ab_ink);
         p.polyline(&[vec2(r.x, r.y), vec2(r.x + r.w, r.y), vec2(r.x + r.w, r.y + r.h), vec2(r.x, r.y + r.h)], true, ab_ink.width(ab_ink.width * 0.85));
         spool_x = COL_R - w - 16.0;
     }
@@ -85,11 +88,61 @@ pub(super) fn draw(h: &Hud, p: &mut Painter) {
     let vs = t.vertical_speed;
     let vs_txt = if vs.abs() < 0.5 { "VS 0".to_string() } else { format!("VS {vs:+.0}") };
     right(p, &vs_txt, row_below(1.0), T_SMALL, dim);
-    // instructor / manual and the limiter
+    // instructor / manual and the limiter (the interceptor: flight assist)
+    if h.ship() {
+        let on = a.controls.assist;
+        right(p, if on { "ASSIST" } else { "ASSIST OFF" }, row_below(2.4), T_DATA, if on { ink } else { ink.fade(if h.blink(1.5, 0.7) { 1.0 } else { 0.4 }) });
+        let lim = if h.s.limiter { "LIM ON" } else { "LIM OFF" };
+        right(p, lim, row_below(3.4), T_DATA, if h.s.limiter { dim } else { ink });
+        orbit(h, p);
+        return;
+    }
     let mode = if h.s.instructor { "INSTR" } else { "MAN" };
     right(p, mode, row_below(2.4), T_DATA, ink);
     let lim = if h.s.limiter { "LIM ON" } else { "LIM OFF" };
     right(p, lim, row_below(3.4), T_DATA, if h.s.limiter { dim } else { ink });
+}
+
+/// Interceptor flight data below the centre: space flag, orbit apoapsis / periapsis and
+/// time-to-apoapsis style numbers when high or fast
+fn orbit(h: &Hud, p: &mut Painter) {
+    let a = h.a;
+    let t = &a.tele;
+    let k = h.k;
+    let ink = h.ink;
+    let dim = ink.fade(0.75);
+    let space = h.space();
+    let speed = a.vel.length();
+    if t.altitude < 15_000.0 && speed < 700.0 {
+        return;
+    }
+    let o = skies_core::planet::orbit(a.pos, a.vel);
+    let y0 = 198.0;
+    let mut lines: Vec<(String, Ink)> = Vec::new();
+    if space > 0.99 {
+        lines.push(("SPACE".into(), ink));
+    } else if space > 0.0 {
+        lines.push((format!("ATMO {:.0}%", (1.0 - space) * 100.0), dim));
+    }
+    let km = |m: f32| if m.abs() < 10_000_000.0 { format!("{:.1} KM", m / 1000.0) } else { "---".into() };
+    if o.bound {
+        let pe_ink = if o.periapsis < skies_core::atmosphere::SPACE { ink.fade(0.55) } else { ink };
+        if o.periapsis > 0.0 {
+            lines.push((format!("AP {}   PE {}", km(o.apoapsis), km(o.periapsis)), pe_ink));
+        } else {
+            lines.push((format!("AP {}   SUBORBITAL", km(o.apoapsis)), pe_ink));
+        }
+        let circ = skies_core::planet::orbit_speed(t.altitude);
+        lines.push((format!("V {:.0} M/S   ORB {:.0}", speed, circ), dim));
+        if o.periapsis > skies_core::atmosphere::SPACE {
+            lines.push((format!("ORBIT  {:.0} MIN", o.period / 60.0), ink));
+        }
+    } else {
+        lines.push(("ESCAPE".into(), ink));
+    }
+    for (i, (s, ink)) in lines.iter().enumerate() {
+        p.text(s, h.at(0.0, y0 + i as f32 * ROW_DY), T_DATA * k, Align::Center, 0.0, *ink);
+    }
 }
 
 /// Big flashing warnings, stacked above the centre
@@ -104,13 +157,14 @@ pub(super) fn warnings(h: &Hud, p: &mut Painter) {
         if sink > 4.0 && tti < 5.0 && !landing {
             list.push(("PULL UP", RED, 3.0));
         }
-        if t.stall_warning > 0.3 {
+        if t.stall_warning > 0.3 && !h.ship() {
             list.push(("STALL", RED, 2.5 + 3.0 * t.stall_warning));
         }
         if t.nz_smooth > 9.0 {
             list.push(("OVER-G", AMBER, 3.0));
         }
-        if t.radar_alt < 250.0 && t.ias * 3.6 < 330.0 && a.surfaces.gear < 0.999 && t.vertical_speed < 2.0 {
+        let gear_wanted = if h.ship() { t.radar_alt < 12.0 && t.vertical_speed < -1.0 } else { t.radar_alt < 250.0 && t.ias * 3.6 < 330.0 && t.vertical_speed < 2.0 };
+        if gear_wanted && a.surfaces.gear < 0.999 {
             list.push(("GEAR", AMBER, 2.0));
         }
     }

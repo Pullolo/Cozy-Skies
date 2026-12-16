@@ -13,7 +13,7 @@ use super::perf::{self, Sec};
 use super::shaders;
 use super::shadow::{light_view, ShadowMap, SHADOW_RADIUS};
 use super::quality::Quality;
-use macroquad::math::{Mat4, Vec3, Vec4};
+use macroquad::math::{Mat4, Quat, Vec3, Vec4};
 use macroquad::miniquad::*;
 use macroquad::window::get_internal_gl;
 
@@ -106,8 +106,9 @@ struct SkyUniforms {
     params: [f32; 4],
     /// x overcast, y lightning flash, z precipitation
     params2: [f32; 4],
-    /// x aurora strength
+    /// x aurora strength, y space factor, z sine of the horizon dip
     params3: [f32; 4],
+    star_mat: Mat4,
 }
 
 fn sky_meta() -> ShaderMeta {
@@ -125,8 +126,52 @@ fn sky_meta() -> ShaderMeta {
                 UniformDesc::new("params", UniformType::Float4),
                 UniformDesc::new("params2", UniformType::Float4),
                 UniformDesc::new("params3", UniformType::Float4),
+                UniformDesc::new("star_mat", UniformType::Mat4),
             ],
         },
+    }
+}
+
+#[repr(C)]
+struct PlanetUniforms {
+    view_proj: Mat4,
+    model: Mat4,
+    sun_dir: [f32; 3],
+    cam_pos: [f32; 3],
+    fog_color: [f32; 3],
+    params: [f32; 4],
+}
+
+fn planet_meta() -> ShaderMeta {
+    ShaderMeta {
+        images: vec![],
+        uniforms: UniformBlockLayout {
+            uniforms: vec![
+                UniformDesc::new("view_proj", UniformType::Mat4),
+                UniformDesc::new("model", UniformType::Mat4),
+                UniformDesc::new("sun_dir", UniformType::Float3),
+                UniformDesc::new("cam_pos", UniformType::Float3),
+                UniformDesc::new("fog_color", UniformType::Float3),
+                UniformDesc::new("params", UniformType::Float4),
+            ],
+        },
+    }
+}
+
+/// Where the camera is relative to the planet, for the sky and the planet draw
+#[derive(Clone, Copy, Debug)]
+pub struct SpaceLook {
+    /// 0 in the air .. 1 in space
+    pub space: f32,
+    /// Sine of the horizon's dip below level (<= 0)
+    pub horizon_dip: f32,
+    /// Local directions -> planet frame (stars)
+    pub star_rot: Quat,
+}
+
+impl Default for SpaceLook {
+    fn default() -> Self {
+        SpaceLook { space: 0.0, horizon_dip: 0.0, star_rot: Quat::IDENTITY }
     }
 }
 
@@ -141,6 +186,7 @@ struct WaterUniforms {
     cam_pos: [f32; 3],
     shallow: [f32; 3],
     params: [f32; 4],
+    params2: [f32; 4],
 }
 
 fn water_meta() -> ShaderMeta {
@@ -157,6 +203,7 @@ fn water_meta() -> ShaderMeta {
                 UniformDesc::new("cam_pos", UniformType::Float3),
                 UniformDesc::new("shallow", UniformType::Float3),
                 UniformDesc::new("params", UniformType::Float4),
+                UniformDesc::new("params2", UniformType::Float4),
             ],
         },
     }
@@ -325,6 +372,9 @@ pub struct View {
     pub eye: Vec3,
     /// Frustum planes (xyz normal, w distance), pointing inward
     pub planes: [Vec4; 6],
+    /// Planet radius when the geometry culled with this view gets bent onto the sphere in the
+    /// vertex shader (boxes are lowered by the drop at their distance), 0 = flat
+    pub bend_r: f32,
 }
 
 impl View {
@@ -339,10 +389,29 @@ impl View {
             let l = p.truncate().length();
             *p /= l;
         }
-        View { view_proj: vp, eye, planes }
+        View { view_proj: vp, eye, planes, bend_r: 0.0 }
+    }
+
+    /// The same view for geometry placed by `model` (and bent with radius `bend_r`): the
+    /// view-projection absorbs the model, and the eye and the frustum are in its space
+    pub fn transformed(&self, model: Mat4, bend_r: f32) -> View {
+        let vp = self.view_proj * model;
+        let mut v = View::new(Mat4::IDENTITY, vp, model.inverse().transform_point3(self.eye));
+        v.bend_r = bend_r;
+        v
+    }
+
+    fn drop_at(&self, min: Vec3, max: Vec3) -> f32 {
+        if self.bend_r <= 0.0 {
+            return 0.0;
+        }
+        let dx = min.x.abs().max(max.x.abs());
+        let dz = min.z.abs().max(max.z.abs());
+        (dx * dx + dz * dz) / (2.0 * self.bend_r)
     }
 
     pub fn aabb_visible(&self, min: Vec3, max: Vec3) -> bool {
+        let min = min - Vec3::Y * self.drop_at(min, max);
         for p in &self.planes {
             let v = Vec3::new(if p.x > 0.0 { max.x } else { min.x }, if p.y > 0.0 { max.y } else { min.y }, if p.z > 0.0 { max.z } else { min.z });
             if p.truncate().dot(v) + p.w < 0.0 {
@@ -353,6 +422,7 @@ impl View {
     }
 
     pub fn sphere_visible(&self, c: Vec3, r: f32) -> bool {
+        let r = r + self.drop_at(c, c);
         self.planes.iter().all(|p| p.truncate().dot(c) + p.w > -r)
     }
 
@@ -420,6 +490,7 @@ pub struct Gpu {
     shadow_pipe: Pipeline,
     sky_pipe: Pipeline,
     water_pipe: Pipeline,
+    planet_pipe: Pipeline,
     stream: StreamRing,
     stream_cap: usize,
     white: TextureId,
@@ -444,6 +515,13 @@ pub struct Gpu {
     view_speed: f32,
     /// dynamic lights for the viewport being drawn (headlights at night)
     lights: Vec<SpotLight>,
+    /// Planet radius for the curvature bend of the following draws (0 = flat): on for the
+    /// static scenery, which is modelled flat in the home map frame
+    pub bend: f32,
+    /// Home-frame -> local placement of the bent scenery (its shadow lookups need it)
+    pub scene_m: Mat4,
+    /// Altitude look for the sky
+    pub space: SpaceLook,
 }
 
 pub const STREAM_VERTS: usize = 60_000;
@@ -547,6 +625,8 @@ impl Gpu {
         let sky_pipe = ctx.new_pipeline(&layout, &attrs, sky, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() });
         let water = ctx.new_shader(ShaderSource::Glsl { vertex: shaders::WATER_VS, fragment: shaders::WATER_FS }, water_meta()).unwrap_or_else(|e| panic!("water shader compile failed: {e:?}"));
         let water_pipe = ctx.new_pipeline(&layout, &attrs, water, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() });
+        let planet = ctx.new_shader(ShaderSource::Glsl { vertex: shaders::PLANET_VS, fragment: shaders::PLANET_FS }, planet_meta()).unwrap_or_else(|e| panic!("planet shader compile failed: {e:?}"));
+        let planet_pipe = ctx.new_pipeline(&layout, &attrs, planet, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Back, ..Default::default() });
         let stream = StreamRing::new(ctx);
         // packed depth 1.0 everywhere = never in shadow
         let white = ctx.new_texture_from_rgba8(1, 1, &[255, 255, 255, 255]);
@@ -558,6 +638,7 @@ impl Gpu {
             shadow_pipe,
             sky_pipe,
             water_pipe,
+            planet_pipe,
             stream,
             stream_cap: STREAM_VERTS,
             white,
@@ -576,6 +657,9 @@ impl Gpu {
             weather: WeatherLook::default(),
             view_speed: 0.0,
             lights: Vec::new(),
+            bend: 0.0,
+            scene_m: Mat4::IDENTITY,
+            space: SpaceLook::default(),
         }
     }
 
@@ -827,7 +911,7 @@ impl Gpu {
         let wl = self.weather;
         let env = &wl.apply(env);
         let (shadow_mat, shadow_on, texel_uv, texel_world, sbias) = match (&self.shadow, p.receive_shadow && self.shadow_receive) {
-            (Some(s), true) if !super::debug::debug_skip("pcf") => (s.mat, 1.0, s.texel_uv, s.texel_world, s.depth_bias),
+            (Some(s), true) if !super::debug::debug_skip("pcf") => (if self.bend > 0.0 { s.mat * self.scene_m } else { s.mat }, 1.0, s.texel_uv, s.texel_world, s.depth_bias),
             _ => (Mat4::IDENTITY, 0.0, 0.0, 0.0, 0.0),
         };
         let out_mode = if blended {
@@ -857,7 +941,7 @@ impl Gpu {
             params4: [texel_world, sbias, if p.vertex_gloss && !blended { 1.0 } else { 0.0 }, p.fog_max],
             // wetness + 2 = roads take it as well (see shader)
             params5: [wl.snow, wl.wetness + if wl.wet_roads { 2.0 } else { 0.0 }, wl.flash, wl.overcast],
-            params6: [if p.unlit > 0.5 { 0.0 } else { self.lights.len() as f32 }, env.night, 0.0, 0.0],
+            params6: [if p.unlit > 0.5 { 0.0 } else { self.lights.len() as f32 }, env.night, self.bend, 0.0],
             light_pos: std::array::from_fn(|i| self.lights.get(i).map_or([0.0; 4], |l| [l.pos.x, l.pos.y, l.pos.z, l.range])),
             light_dir: std::array::from_fn(|i| self.lights.get(i).map_or([0.0, -1.0, 0.0, 1.0], |l| [l.dir.x, l.dir.y, l.dir.z, l.cos_outer])),
             light_col: std::array::from_fn(|i| self.lights.get(i).map_or([0.0; 4], |l| [l.color[0], l.color[1], l.color[2], l.cos_inner])),
@@ -904,7 +988,7 @@ impl Gpu {
                 return;
             }
             ctx.apply_pipeline(&self.shadow_pipe);
-            ctx.apply_uniforms(UniformsSource::table(&ShadowUniforms { view_proj: view.view_proj, model, params: [0.0, 1.0, env.time, 0.0] }));
+            ctx.apply_uniforms(UniformsSource::table(&ShadowUniforms { view_proj: view.view_proj, model, params: [self.bend, 1.0, env.time, 0.0] }));
         } else {
             ctx.apply_pipeline(if alpha { &self.alpha } else { &self.opaque });
             if alpha {
@@ -951,7 +1035,7 @@ impl Gpu {
         ctx.buffer_update(sib, BufferSource::slice(&indices[..ni]));
         if shadow_pass {
             ctx.apply_pipeline(&self.shadow_pipe);
-            ctx.apply_uniforms(UniformsSource::table(&ShadowUniforms { view_proj: view.view_proj, model, params: [0.0, 1.0, env.time, 0.0] }));
+            ctx.apply_uniforms(UniformsSource::table(&ShadowUniforms { view_proj: view.view_proj, model, params: [self.bend, 1.0, env.time, 0.0] }));
             ctx.apply_bindings(&Bindings { vertex_buffers: vec![svb], index_buffer: sib, images: vec![] });
             ctx.draw(0, ni as i32, 1);
             return;
@@ -1002,8 +1086,40 @@ impl Gpu {
             sun_color: env.sun_color,
             params: [if self.target == Target::Scene { 1.0 } else { 0.0 }, 0.0011, (1.0 - 0.95 * wl.overcast).max(0.0) * (1.0 - wl.murk()), env.time],
             params2: [wl.overcast, wl.flash, wl.precip, env.night],
-            params3: [env.aurora, 0.0, 0.0, 0.0],
+            params3: [env.aurora, self.space.space, self.space.horizon_dip, 0.0],
+            star_mat: Mat4::from_quat(self.space.star_rot),
         };
+        ctx.apply_uniforms(UniformsSource::table(&u));
+        for c in &mesh.chunks {
+            ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: vec![] });
+            ctx.draw(0, c.count, 1);
+        }
+    }
+
+    /// Clear the depth buffer of the current scene pass (the planet is drawn with its own,
+    /// much deeper projection before the scenery)
+    pub fn clear_depth(&mut self) {
+        if self.target == Target::Shadow {
+            return;
+        }
+        let ctx = ctx();
+        ctx.apply_pipeline(&self.opaque);
+        depth_mask_on();
+        ctx.clear(None, Some(1.0), None);
+    }
+
+    /// The planet sphere. `model` places planet-frame vertices in the view's space; `sun` and
+    /// `cam` are in the planet frame (camera relative to the centre); `haze` is the fog
+    /// density near the ground.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_planet(&mut self, mesh: &GpuMesh, view: &View, model: Mat4, sun: Vec3, cam: Vec3, fog_color: [f32; 3], haze: f32, space: f32) {
+        if self.target == Target::Shadow {
+            return;
+        }
+        let ctx = ctx();
+        ctx.apply_pipeline(&self.planet_pipe);
+        depth_mask_on();
+        let u = PlanetUniforms { view_proj: view.view_proj, model, sun_dir: sun.to_array(), cam_pos: cam.to_array(), fog_color, params: [if self.target == Target::Scene { 1.0 } else { 0.0 }, haze, space, skies_core::planet::RADIUS] };
         ctx.apply_uniforms(UniformsSource::table(&u));
         for c in &mesh.chunks {
             ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: vec![] });
@@ -1031,10 +1147,11 @@ impl Gpu {
             cam_pos: view.eye.to_array(),
             shallow,
             params: [env.fog_density, if self.target == Target::Scene { 1.0 } else { 0.0 }, env.time, 0.09],
+            params2: [self.bend, 0.0, 0.0, 0.0],
         };
         ctx.apply_uniforms(UniformsSource::table(&u));
         for c in &mesh.chunks {
-            if !view.aabb_visible(c.min - Vec3::Y, c.max + Vec3::Y) {
+            if !view.aabb_visible(c.min - Vec3::Y * 2.0, c.max + Vec3::Y) {
                 continue;
             }
             ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: vec![] });

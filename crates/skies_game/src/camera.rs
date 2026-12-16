@@ -8,7 +8,7 @@
 //!   orbit or world camera for screenshots.
 use crate::render::gpu::View;
 use macroquad::math::{Mat3, Mat4, Quat, Vec2, Vec3};
-use skies_core::terrain::Terrain;
+use skies_core::planet::{Ground, Rebase};
 
 /// Orientation looking along `dir` with the world's up as near "up" as possible
 pub fn look_rot(dir: Vec3, up_hint: Vec3) -> Quat {
@@ -35,6 +35,10 @@ impl Aim {
 
     pub fn dir(&self) -> Vec3 {
         self.rot * Vec3::NEG_Z
+    }
+
+    pub fn rebase(&mut self, rb: &Rebase) {
+        self.rot = rb.rot(self.rot);
     }
 
     /// Turn by `d` (rad): x = right, y = up, about the aim frame's own axes
@@ -91,7 +95,7 @@ pub struct CamInput<'a> {
     /// 0..1 shake intensity (G, buffet, impacts)
     pub shake: f32,
     pub crashed: bool,
-    pub terrain: &'a Terrain,
+    pub terrain: &'a Ground<'a>,
     pub time: f32,
     pub dt: f32,
 }
@@ -102,6 +106,8 @@ pub struct FlightCam {
     pub target: Vec3,
     pub up: Vec3,
     pub fov: f32,
+    /// Far plane of the scenery view (m); grows with altitude
+    pub far: f32,
     /// Overrides the field of view (deg) for screenshots
     pub fov_override: Option<f32>,
     /// smoothed orientation the chase camera follows
@@ -122,6 +128,7 @@ impl FlightCam {
             target: Vec3::NEG_Z,
             up: Vec3::Y,
             fov: 60f32.to_radians(),
+            far: 90_000.0,
             fov_override: std::env::var("SKIES_FOV").ok().and_then(|v| v.parse().ok()),
             follow_rot: Quat::IDENTITY,
             vel_s: Vec3::ZERO,
@@ -129,6 +136,18 @@ impl FlightCam {
             look_pitch: 0.0,
             shake_s: 0.0,
             initialized: false,
+        }
+    }
+
+    /// Follow the world's floating origin
+    pub fn rebase(&mut self, rb: &Rebase) {
+        self.eye = rb.pos(self.eye);
+        self.target = rb.pos(self.target);
+        self.up = rb.dir(self.up);
+        self.follow_rot = rb.rot(self.follow_rot);
+        self.vel_s = rb.dir(self.vel_s);
+        if let CamMode::Fixed { eye, target } = self.mode {
+            self.mode = CamMode::Fixed { eye: rb.pos(eye), target: rb.pos(target) };
         }
     }
 
@@ -247,9 +266,16 @@ impl FlightCam {
         }
     }
 
+    /// View with another depth range (the planet, drawn with its own projection)
+    pub fn view_range(&self, aspect: f32, near: f32, far: f32) -> View {
+        let proj = Mat4::perspective_rh_gl(self.fov, aspect, near, far);
+        let v = Mat4::look_at_rh(self.eye, self.target, self.up);
+        View::new(v, proj, self.eye)
+    }
+
     pub fn view(&self, aspect: f32) -> View {
         let near = if self.mode == CamMode::Cockpit { 0.12 } else { 0.5 };
-        let proj = Mat4::perspective_rh_gl(self.fov, aspect, near, 90_000.0);
+        let proj = Mat4::perspective_rh_gl(self.fov, aspect, near, self.far);
         let v = Mat4::look_at_rh(self.eye, self.target, self.up);
         View::new(v, proj, self.eye)
     }

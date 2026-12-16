@@ -657,8 +657,8 @@ impl FlightControl {
 /// Simple flight director for scripted flying (tests, the flight lab, a second aircraft):
 /// holds an altitude / heading through the instructor by aiming the flight path.
 pub fn direction_for(a: &Aircraft, heading_deg: f32, altitude: f32) -> Vec3 {
-    let err = altitude - a.pos.y;
-    let climb = (err * 0.004).clamp(-0.25, 0.25) - a.vel.y.clamp(-50.0, 50.0) * 0.002;
+    let err = altitude - a.tele.altitude;
+    let climb = (err * 0.004).clamp(-0.25, 0.25) - a.tele.vertical_speed.clamp(-50.0, 50.0) * 0.002;
     let h = heading_deg.to_radians();
     let flat = Vec3::new(h.sin(), 0.0, -h.cos());
     (flat * climb.cos() + Vec3::Y * climb.sin()).normalize()

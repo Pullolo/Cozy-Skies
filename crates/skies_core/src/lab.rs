@@ -96,7 +96,8 @@ pub struct Lab {
     /// Scenario time (s)
     pub t: f32,
     pub phase: u8,
-    pub origin: Vec3,
+    /// Scenario start (planet frame)
+    pub origin: glam::DVec3,
     next_log: f32,
     /// Seconds between logged samples (env SKIES_LAB_LOG overrides)
     pub log_interval: f32,
@@ -121,7 +122,7 @@ pub fn runway_terrain() -> Arc<Terrain> {
 impl Lab {
     fn with_world(name: &str, world: World) -> Lab {
         let c = world.aircraft.controls;
-        let origin = world.aircraft.pos;
+        let origin = world.frame.to_planet(world.aircraft.pos);
         let mut inst = Instructor::default();
         inst.reset(&world.aircraft);
         let mut lab = Lab { world, inst, lim: Limiter::default(), c, run: Run { name: name.to_string(), ..Default::default() }, t: 0.0, phase: 0, origin, next_log: 0.0, log_interval: std::env::var("SKIES_LAB_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(0.05), thr_i: 0.0, last_ias: 0.0, accel_f: 0.0, crashed: false };
@@ -138,12 +139,20 @@ impl Lab {
     /// In flight at `pos` (world), `heading` (deg), `speed` (km/h, true), level, gear up
     pub fn in_air(name: &str, terrain: Arc<Terrain>, pos: Vec3, heading: f32, speed_kmh: f32) -> Lab {
         let mut world = World::new(terrain, AircraftParams::default(), Spawn::Air { dist: 0.0, height: 500.0, speed: 100.0 });
+        world.frame = crate::planet::Frame::default();
         world.aircraft = Aircraft::new(AircraftParams::default(), pos, heading, speed_kmh / 3.6);
         world.prev_pos = world.aircraft.pos;
         world.prev_rot = world.aircraft.rot;
         let mut lab = Lab::with_world(name, world);
         lab.c.throttle = 0.8;
         lab
+    }
+
+    /// Position in home map coordinates (x, z along the surface; y = altitude): where the
+    /// runway and the scenario targets are defined
+    pub fn map_pos(&self, p: Vec3) -> Vec3 {
+        let (x, z) = self.world.ground().to_map(p);
+        Vec3::new(x, crate::planet::altitude(p), z)
     }
 
     pub fn ac(&self) -> &Aircraft {
@@ -154,6 +163,7 @@ impl Lab {
     pub fn step(&mut self) {
         let c = self.c;
         self.world.step(&c);
+        self.world.maybe_rebase();
         self.t += DT;
         for e in self.world.take_events() {
             let s = match e {
@@ -176,11 +186,12 @@ impl Lab {
             self.next_log += self.log_interval;
             let a = &self.world.aircraft;
             let tl = &a.tele;
-            let d = a.pos - self.origin;
+            let now = self.world.frame.to_planet(a.pos);
+            let ang = now.normalize().dot(self.origin.normalize()).clamp(-1.0, 1.0).acos();
             self.run.samples.push(Sample {
                 t: self.t,
-                dist: (d.x * d.x + d.z * d.z).sqrt(),
-                alt: a.pos.y,
+                dist: (ang * crate::planet::RADIUS_F64) as f32,
+                alt: tl.altitude,
                 agl: tl.agl,
                 ias_kmh: tl.ias * 3.6,
                 mach: tl.mach,
@@ -303,14 +314,14 @@ fn takeoff_from(terrain: Arc<Terrain>, afterburner: bool, runup: bool) -> Run {
     if runup {
         lab.c.throttle = 0.85;
         lab.run_for(12.0, |l| l.ac().engine.spool < 0.93 || l.t < 3.0);
-        lab.run.set("runup_drift_m", (lab.ac().pos - lab.origin).length());
+        lab.run.set("runup_drift_m", (lab.world.frame.to_planet(lab.ac().pos) - lab.origin).length() as f32);
     }
     // brake release
     lab.phase = 1;
     lab.c.wheel_brake = 0.0;
     lab.c.throttle = 1.0;
     lab.c.afterburner = afterburner;
-    let start = lab.ac().pos;
+    let start = lab.map_pos(lab.ac().pos);
     let t0 = lab.t;
     let mut airborne_since: Option<f32> = None;
     let mut liftoff: Option<(f32, f32, f32)> = None;
@@ -328,14 +339,14 @@ fn takeoff_from(terrain: Arc<Terrain>, afterburner: bool, runup: bool) -> Run {
         }
         let any_contact = a.wheels.iter().any(|w| w.contact);
         if dist_15m.is_none() && a.tele.radar_alt > 15.0 {
-            let d = a.pos - start;
+            let d = l.map_pos(a.pos) - start;
             dist_15m = Some((d.x * d.x + d.z * d.z).sqrt());
         }
         let _ = ground_y;
         if !any_contact {
             let since = *airborne_since.get_or_insert(l.t);
             if liftoff.is_none() && l.t - since > 0.5 {
-                let d = a.pos - start;
+                let d = l.map_pos(a.pos) - start;
                 // distance to the point where the wheels left the ground
                 liftoff = Some(((d.x * d.x + d.z * d.z).sqrt() - a.vel.length() * 0.5, ias, since - t0));
             }
@@ -347,7 +358,7 @@ fn takeoff_from(terrain: Arc<Terrain>, afterburner: bool, runup: bool) -> Run {
             l.c.gear_down = false;
         }
         // stop once well established in the climb
-        !(liftoff.is_some() && l.ac().pos.y > start.y + 600.0)
+        !(liftoff.is_some() && l.ac().tele.altitude > start.y + 600.0)
     });
     if let Some((d, v, t)) = liftoff {
         lab.run.set("liftoff_dist_m", d);
@@ -387,7 +398,7 @@ pub fn level_flight(speed_kmh: f32, altitude: f32, hands_off: f32) -> Run {
     lab.run.set("trim_alpha", lab.ac().tele.alpha.to_degrees());
     lab.phase = 1;
     lab.c = ControlInputs { throttle: thr, pitch_trim: trim, gear_down: false, ..Default::default() };
-    let (h0, alt0, v0) = (lab.ac().tele.heading, lab.ac().pos.y, lab.ac().tele.ias * 3.6);
+    let (h0, alt0, v0) = (lab.ac().tele.heading, lab.ac().tele.altitude, lab.ac().tele.ias * 3.6);
     lab.run_for(hands_off, |_| true);
     let ph: Vec<Sample> = lab.phase_samples(1).copied().collect();
     let rate = max_by(ph.iter().map(|s| s.p.abs().max(s.q.abs()).max(s.r.abs())));
@@ -395,7 +406,7 @@ pub fn level_flight(speed_kmh: f32, altitude: f32, hands_off: f32) -> Run {
     lab.run.set("max_bank", max_by(ph.iter().map(|s| s.bank.abs())));
     let hd = (lab.ac().tele.heading - h0 + 540.0).rem_euclid(360.0) - 180.0;
     lab.run.set("heading_drift", hd);
-    lab.run.set("alt_change", lab.ac().pos.y - alt0);
+    lab.run.set("alt_change", lab.ac().tele.altitude - alt0);
     lab.run.set("max_alt_dev", max_by(ph.iter().map(|s| (s.alt - alt0).abs())));
     lab.run.set("speed_change_kmh", lab.ac().tele.ias * 3.6 - v0);
     lab.finish()
@@ -473,7 +484,7 @@ pub fn hard_turn(speed_kmh: f32, altitude: f32, limiter: bool) -> Run {
     });
     lab.phase = 1;
     let v0 = lab.ac().tele.ias * 3.6;
-    let alt0 = lab.ac().pos.y;
+    let alt0 = lab.ac().tele.altitude;
     let h0 = lab.ac().tele.heading;
     let mut turned = 0.0f32;
     let mut prev_h = h0;
@@ -494,7 +505,7 @@ pub fn hard_turn(speed_kmh: f32, altitude: f32, limiter: bool) -> Run {
     lab.run.set("mean_nz", ph.iter().map(|s| s.nz).sum::<f32>() / ph.len().max(1) as f32);
     lab.run.set("max_alpha", max_by(ph.iter().map(|s| s.alpha)));
     lab.run.set("turned_deg", turned);
-    lab.run.set("alt_change", lab.ac().pos.y - alt0);
+    lab.run.set("alt_change", lab.ac().tele.altitude - alt0);
     lab.run.set("max_grey", max_by(ph.iter().map(|s| s.grey)));
     lab.finish()
 }
@@ -516,7 +527,7 @@ pub fn stall(altitude: f32) -> Run {
     lab.run.set("entry_ias_kmh", lab.ac().tele.ias * 3.6);
     lab.phase = 1;
     let t0 = lab.t;
-    let alt0 = lab.ac().pos.y;
+    let alt0 = lab.ac().tele.altitude;
     let s0 = lab.c.pitch + lab.c.pitch_trim;
     let crit = lab.ac().params.surfaces[0].alpha_crit.to_degrees();
     let mut stalled_at: Option<f32> = None;
@@ -571,7 +582,7 @@ pub fn stall(altitude: f32) -> Run {
             l.c.pitch = -0.2;
             l.c.roll = (-l.ac().tele.bank * 0.03).clamp(-1.0, 1.0);
         } else {
-            let d = direction_for(l.ac(), h, l.ac().pos.y + 2000.0);
+            let d = direction_for(l.ac(), h, l.ac().tele.altitude + 2000.0);
             l.fly(d);
         }
         let a = l.ac();
@@ -603,8 +614,8 @@ pub fn brakes(terrain: Arc<Terrain>, throttle: f32, secs: f32) -> Run {
         let a = l.ac();
         max_v = max_v.max(a.vel.length());
         max_vy = max_vy.max(a.vel.y.abs());
-        min_y = min_y.min(a.pos.y);
-        max_y = max_y.max(a.pos.y);
+        min_y = min_y.min(a.tele.altitude);
+        max_y = max_y.max(a.tele.altitude);
         true
     });
     let d = lab.ac().pos - p0;
@@ -640,13 +651,13 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
         let a = l.ac().clone();
         let on = a.wheels.iter().any(|w| w.contact);
         if on && touchdown.is_none() {
-            let (along, _) = rw.local(a.pos);
+            let (along, _) = rw.local(l.map_pos(a.pos));
             touchdown = Some((along + rw.length * 0.5, a.tele.ias * 3.6, l.t));
             l.phase = 2;
         }
         if touchdown.is_none() {
             let ra = a.tele.radar_alt;
-            let to_aim = aim - a.pos;
+            let to_aim = aim - l.map_pos(a.pos);
             let mut d = to_aim.normalize();
             if ra < 12.0 {
                 // flare: shallow the descent progressively, ease the power off
@@ -664,7 +675,7 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
                 l.autothrottle(approach_kmh);
             }
             // lateral: steer back onto the centre line
-            let (_, side) = rw.local(a.pos);
+            let (_, side) = rw.local(l.map_pos(a.pos));
             d -= rw.right() * (side * 0.004).clamp(-0.05, 0.05);
             l.fly(d.normalize());
         } else {
@@ -684,7 +695,7 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
             l.c.pitch = if nose_down { 0.0 } else { ((-3f32.to_radians() - a.pitch_rate()) * 2.0 + 0.25).clamp(-0.3, 0.6) };
             l.c.wheel_brake = if nose_down { 1.0 } else { 0.0 };
             l.c.airbrake = true;
-            let (_, side) = rw.local(a.pos);
+            let (_, side) = rw.local(l.map_pos(a.pos));
             let h = rw.heading_deg.to_radians();
             let flat = Vec3::new(h.sin(), 0.0, -h.cos()) - rw.right() * (side * 0.02).clamp(-0.2, 0.2);
             let fwd = a.forward();
@@ -700,7 +711,7 @@ pub fn landing(terrain: Arc<Terrain>) -> Run {
     if let Some((x, v, t)) = touchdown {
         lab.run.set("touchdown_from_threshold_m", x);
         lab.run.set("touchdown_kmh", v);
-        let stop = rw.local(lab.ac().pos).0 + rw.length * 0.5;
+        let stop = rw.local(lab.map_pos(lab.ac().pos)).0 + rw.length * 0.5;
         lab.run.set("rollout_m", stop - x);
         lab.run.set("rollout_time_s", lab.t - t);
         lab.run.set("stopped_from_threshold_m", stop);
@@ -812,7 +823,7 @@ pub fn stall_speed(flaps: u8, gear_down: bool) -> Run {
             return false;
         }
         // stop when the altitude is clearly lost
-        a.pos.y > alt - 120.0
+        a.tele.altitude > alt - 120.0
     });
     lab.run.set("stall_ias_kmh", min_ias);
     lab.run.set("alpha_at_min_speed", alpha_at_min);

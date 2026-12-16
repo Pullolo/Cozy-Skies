@@ -14,11 +14,14 @@ use camera::{Aim, CamInput, CamMode, FlightCam};
 use input::Input;
 use macroquad::prelude::*;
 use models::jet::{JetModel, JetPose};
+use models::ship::{ShipModel, ShipPose};
 use render::gpu::Gpu;
 use scene::Scene;
 use skies_core::aero::smoothstep;
 use skies_core::control::{ControlMode, FlightControl};
 use skies_core::params::AircraftParams;
+use skies_core::planet::{self, Rebase};
+use skies_core::ship::ShipControl;
 use skies_core::sim::{Spawn, World};
 use skies_core::terrain::Terrain;
 use std::sync::Arc;
@@ -51,6 +54,10 @@ struct Hooks {
     auto: Option<String>,
     /// Start in manual mode
     manual: bool,
+    /// Start in the space interceptor (SKIES_SHIP=1)
+    ship: bool,
+    /// SKIES_SPAWN was given (else each craft starts where it belongs)
+    spawn_set: bool,
 }
 
 impl Hooks {
@@ -76,6 +83,10 @@ impl Hooks {
             Some("air") => Spawn::Air { dist: 6000.0, height: 600.0, speed: 160.0 },
             Some("approach") => Spawn::Air { dist: 5000.0, height: 280.0, speed: 85.0 },
             Some("runway27") => Spawn::Runway(1),
+            Some("pad") => Spawn::Pad,
+            // circular low orbit over the field
+            Some("orbit") => Spawn::Air { dist: 0.0, height: 120_000.0, speed: planet::orbit_speed(120_000.0) },
+            Some(h) if h.starts_with("high") => Spawn::Air { dist: 0.0, height: h[4..].parse::<f32>().unwrap_or(40.0) * 1000.0, speed: 900.0 },
             _ => Spawn::Runway(0),
         };
         Hooks {
@@ -87,6 +98,8 @@ impl Hooks {
             spawn,
             auto: get("SKIES_AUTO"),
             manual: get("SKIES_MANUAL").is_some(),
+            ship: get("SKIES_SHIP").is_some_and(|v| v != "0"),
+            spawn_set: get("SKIES_SPAWN").is_some(),
         }
     }
 }
@@ -137,6 +150,43 @@ fn auto_land(w: &World, c: &mut skies_core::aircraft::ControlInputs, ap: &mut Au
     (along - rw.right() * (side * 0.02).clamp(-0.2, 0.2)).normalize()
 }
 
+/// Scripted interceptor pilot: "hover" (lift off, gear up, hover), "climb" (then a boosted
+/// 35° climb out of the atmosphere), "turn" (lift off, then hard turns)
+fn auto_ship(kind: &str, w: &World, c: &mut skies_core::aircraft::ControlInputs, ap: &mut AutoState) -> Vec3 {
+    let a = &w.aircraft;
+    let tl = &a.tele;
+    let up = planet::up_at(a.pos);
+    let f = a.forward();
+    let level = (f - up * f.dot(up)).normalize_or(Vec3::NEG_Z);
+    c.lift = 0.0;
+    if w.time < 4.0 {
+        c.lift = 1.0;
+        c.throttle = 0.0;
+        return level;
+    }
+    if tl.radar_alt > 10.0 {
+        c.gear_down = false;
+    }
+    match kind {
+        "climb" if w.time > 6.0 => {
+            c.throttle = 1.0;
+            c.afterburner = w.time > 9.0;
+            (level * 35f32.to_radians().cos() + up * 35f32.to_radians().sin()).normalize()
+        }
+        "turn" if w.time > 6.0 => {
+            c.throttle = 1.0;
+            c.afterburner = true;
+            if !ap.nose_down && tl.tas < 150.0 {
+                return (level * 0.97 + up * 0.25).normalize();
+            }
+            ap.nose_down = true;
+            let right = level.cross(up);
+            (level * 0.3 + right).normalize()
+        }
+        _ => level,
+    }
+}
+
 /// The scripted test pilot: flies through the same inputs as the player (levers and the
 /// instructor's aim). Returns the aim direction to use.
 fn auto_pilot(kind: &str, w: &World, inp: &mut Input, ap: &mut AutoState, dt: f32) -> Vec3 {
@@ -152,6 +202,9 @@ fn auto_pilot(kind: &str, w: &World, inp: &mut Input, ap: &mut AutoState, dt: f3
     c.airbrake = false;
     if kind == "land" {
         return auto_land(w, c, ap, dt);
+    }
+    if a.params.thrusters.is_some() {
+        return auto_ship(kind, w, c, ap);
     }
     let agl = tl.radar_alt;
     let airborne = !tl.on_ground;
@@ -229,13 +282,12 @@ async fn main() {
     let hooks = Hooks::from_env();
     let seed: u32 = std::env::var("SKIES_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
     let terrain = Arc::new(Terrain::generate(seed));
-    let params = AircraftParams::default();
-    let mut world = World::new(terrain.clone(), params.clone(), hooks.spawn);
-    // a second aircraft flying a loop around the valley, to chase (SKIES_TRAFFIC=0: none)
-    if std::env::var("SKIES_TRAFFIC").map_or(true, |v| v != "0") {
-        world.traffic.push(skies_core::traffic::Traffic::circuit(&terrain, params.clone(), 4500.0, 700.0));
-    }
+    let jet_params = AircraftParams::default();
+    let ship_params = skies_core::ship::interceptor();
+    let mut ship = hooks.ship;
+    let mut world = make_world(&terrain, &jet_params, &ship_params, ship, &hooks);
     let mut input = Input::new(world.aircraft.controls);
+    let mut sc = ShipControl::default();
     let mut fc = FlightControl::default();
     if hooks.manual {
         fc.mode = ControlMode::Manual;
@@ -244,7 +296,9 @@ async fn main() {
     let mut aim = Aim::new(flight_path(&world.aircraft));
     let mut gpu = Gpu::new();
     let mut scene = Scene::build(&terrain, &mut gpu);
-    let jet = JetModel::new(&mut gpu, &params);
+    let jet = JetModel::new(&mut gpu, &jet_params);
+    let ship_model = ShipModel::new(&mut gpu, &ship_params);
+    let planet_mesh = scene::planet::PlanetMesh::build(&terrain, &mut gpu);
     let mut fx = fx::Fx::new();
     let mut cam = FlightCam::new();
     if let Some(m) = hooks.cam {
@@ -264,8 +318,19 @@ async fn main() {
     let mut auto_state = AutoState::default();
     loop {
         let dt = hooks.fixed_dt.unwrap_or_else(get_frame_time).min(0.1);
-        let instructor = fc.mode == ControlMode::Instructor;
-        let act = input.update(dt, instructor);
+        let instructor = fc.mode == ControlMode::Instructor || ship;
+        let act = input.update(dt, instructor, ship);
+        if act.switch_craft {
+            ship = !ship;
+            world = make_world(&terrain, &jet_params, &ship_params, ship, &hooks);
+            input.reset(world.aircraft.controls);
+            fc.reset(&world.aircraft);
+            sc = ShipControl::default();
+            aim = Aim::new(flight_path(&world.aircraft));
+            fx.clear();
+            cam.snap();
+            paused = false;
+        }
         if act.toggle_pause {
             paused = !paused;
             // free the mouse while paused, take it back after
@@ -277,12 +342,16 @@ async fn main() {
             show_help = !show_help;
         }
         if act.toggle_limiter {
-            fc.lim.enabled = !fc.lim.enabled;
+            if ship {
+                sc.limit = !sc.limit;
+            } else {
+                fc.lim.enabled = !fc.lim.enabled;
+            }
         }
         if act.camera {
             cam.cycle();
         }
-        if act.toggle_mode {
+        if act.toggle_mode && !ship {
             fc.mode = if instructor { ControlMode::Manual } else { ControlMode::Instructor };
             fc.reset(&world.aircraft);
             aim = Aim::new(flight_path(&world.aircraft));
@@ -304,8 +373,10 @@ async fn main() {
             fx.clear();
             cam.snap();
             paused = false;
+            world.rebased = None;
         }
-        let instructor = fc.mode == ControlMode::Instructor;
+        let instructor = fc.mode == ControlMode::Instructor || ship;
+        let space = skies_core::atmosphere::space_factor(world.aircraft.tele.altitude);
 
         // ------------------------------------------------------------------ aim
         let crashed = world.aircraft.crashed.is_some();
@@ -319,14 +390,20 @@ async fn main() {
             if !instructor || fc.overriding || act.stick_active || crashed {
                 aim.follow(flight_path(&world.aircraft), 5.0, dt);
             }
-            aim.level(dt);
+            // no horizon to level to in space
+            if space < 0.5 {
+                aim.level(dt);
+            }
         }
         let aim_dir = aim.dir();
 
         // ------------------------------------------------------------------ simulate
         let step_dt = if paused { 0.0 } else { dt };
         let pilot = input.pilot;
-        let alpha = world.update_with(step_dt, |a, sdt| fc.controls(a, &pilot, aim_dir, sdt));
+        let alpha = if ship { world.update_with(step_dt, |a, sdt| sc.controls(a, &pilot, aim_dir, sdt)) } else { world.update_with(step_dt, |a, sdt| fc.controls(a, &pilot, aim_dir, sdt)) };
+        if let Some(rb) = world.rebased.take() {
+            follow_rebase(&rb, &mut aim, &mut cam, &mut fx, &mut prev_eye);
+        }
         let events = world.take_events();
         sim_time += step_dt;
         fx.update(&world.aircraft, &events, step_dt);
@@ -341,26 +418,59 @@ async fn main() {
             pos,
             rot,
             vel: a.vel,
-            eye_local: params.eye,
+            eye_local: a.params.eye,
             aim: (instructor && !crashed).then_some(aim.rot),
             look: act.look,
             free_look: act.free_look,
             shake: if paused { 0.0 } else { shake },
             crashed,
-            terrain: &terrain,
+            terrain: &world.ground(),
             time: sim_time,
             dt: step_dt.max(if paused { dt } else { 0.0 }),
         });
+        let alt = tl.altitude;
+        cam.far = (90_000.0 + alt * 2.0).min(600_000.0);
 
         // ------------------------------------------------------------------ 3D
+        // Frames: the aircraft, camera, sky and effects live in the local frame (floating
+        // origin); the scenery is modelled in the home frame and placed by `m_home`; the planet
+        // sphere is in the planet frame and drawn first with its own deep projection.
         let dpi = screen_dpi_scale();
         let (sw, sh) = (screen_width(), screen_height());
-        let view = cam.view(sw / sh);
-        scene.update(&mut gpu, &terrain, dt, view.eye);
+        let aspect = sw / sh;
+        let view = cam.view(aspect);
+        let (hq, hoff) = world.frame.home_to_local();
+        let m_home = Mat4::from_rotation_translation(hq, hoff);
+        let scene_view = view.transformed(m_home, planet::RADIUS);
+        // the home scenery only while it can be in sight (it is drawn over the planet)
+        let eye_alt = planet::altitude(view.eye).max(0.0);
+        let horizon = (2.0 * planet::RADIUS * eye_alt).sqrt();
+        let near_home = world.frame.home_distance(view.eye) < 50_000.0 + horizon * 0.8 && eye_alt < 30_000.0;
+        if near_home {
+            scene.update(&mut gpu, &terrain, dt, scene_view.eye);
+        }
+        // light: the sun is fixed in the planet (= home) frame; daylight where the eye is
+        let sun_local = world.frame.dir_to_local(scene.env.sun_dir);
+        let eye_up = planet::up_at(view.eye);
+        let day = smoothstep(-0.12, 0.06, sun_local.dot(eye_up));
+        let thin = (-eye_alt / 9000.0).exp();
         let mut env = scene.env;
         env.time = sim_time;
+        env.fog_density *= thin;
+        env.sun_color = env.sun_color.map(|c| c * (0.08 + 0.92 * day));
+        env.ambient = env.ambient.map(|c| c * (0.12 + 0.88 * day) * (0.35 + 0.65 * (1.0 - space)));
+        env.night = env.night.max(1.0 - day);
+        let scene_env = env;
+        env.sun_dir = sun_local;
+        gpu.space = render::gpu::SpaceLook {
+            space: skies_core::atmosphere::space_factor(eye_alt),
+            horizon_dip: -(1.0 - (planet::RADIUS / (planet::RADIUS + eye_alt)).powi(2)).max(0.0).sqrt(),
+            star_rot: world.frame.rot.as_quat(),
+        };
+        gpu.scene_m = m_home;
         let model = Mat4::from_rotation_translation(rot, pos);
         let pose = JetPose::from_aircraft(a, sim_time);
+        let ship_pose = ShipPose::from_aircraft(a, sim_time);
         let cockpit = cam.mode == CamMode::Cockpit;
         let others: Vec<(Mat4, JetPose)> = world
             .traffic
@@ -371,25 +481,51 @@ async fn main() {
                 (Mat4::from_rotation_translation(r, p), JetPose::from_aircraft(&t.aircraft, sim_time))
             })
             .collect();
+        let draw_player = |gpu: &mut Gpu, v: &render::gpu::View, e: &render::gpu::Environment, cockpit: bool| {
+            if ship {
+                ship_model.draw(gpu, v, e, model, &ship_pose, cockpit);
+            } else {
+                jet.draw(gpu, v, e, model, &pose, cockpit);
+            }
+        };
         let shadows = gpu.begin_frame(render::quality());
         if shadows && let Some(light) = gpu.begin_shadow(pos, &env) {
-            scene.draw_shadow_casters(&mut gpu, &light);
-            jet.draw(&mut gpu, &light, &env, model, &pose, false);
+            if near_home {
+                scene.draw_shadow_casters(&mut gpu, &light.transformed(m_home, planet::RADIUS), &scene_env);
+            }
+            draw_player(&mut gpu, &light, &env, false);
             for (m, p) in &others {
                 jet.draw(&mut gpu, &light, &env, *m, p, false);
             }
             gpu.end_shadow();
         }
         gpu.begin_scene(0, 0, (sw * dpi) as i32, (sh * dpi) as i32);
-        scene.draw_opaque(&mut gpu, &view);
-        jet.draw(&mut gpu, &view, &env, model, &pose, cockpit);
+        scene.draw_sky(&mut gpu, &view, &env);
+        // the planet: near plane well out (the scenery covers the near ground)
+        let p_near = (eye_alt * 0.3).clamp(20.0, 50_000.0);
+        let p_far = 3.0 * horizon + 400_000.0;
+        let planet_view = cam.view_range(aspect, p_near, p_far);
+        let m_planet = Mat4::from_translation(Vec3::new(0.0, -planet::RADIUS, 0.0)) * Mat4::from_quat(world.frame.rot.inverse().as_quat());
+        let cam_planet = world.frame.to_planet(view.eye).as_vec3();
+        gpu.draw_planet(&planet_mesh.mesh, &planet_view, m_planet, scene.env.sun_dir, cam_planet, env.fog_color, env.fog_density, gpu.space.space);
+        gpu.clear_depth();
+        if near_home {
+            scene.draw_opaque(&mut gpu, &scene_view, &scene_env);
+        }
+        draw_player(&mut gpu, &view, &env, cockpit);
         for (m, p) in &others {
             jet.draw(&mut gpu, &view, &env, *m, p, false);
         }
         // transparent: the clouds (far), then smoke, fire and vapour (near)
-        scene.draw_alpha(&mut gpu, &view);
-        // canopy glass and afterburner flames
-        jet.draw_alpha(&mut gpu, &view, &env, model, &pose, cockpit);
+        if near_home && eye_alt < 15_000.0 {
+            scene.draw_alpha(&mut gpu, &scene_view, &scene_env);
+        }
+        // canopy glass and flames
+        if ship {
+            ship_model.draw_alpha(&mut gpu, &view, &env, model, &ship_pose, cockpit);
+        } else {
+            jet.draw_alpha(&mut gpu, &view, &env, model, &pose, cockpit);
+        }
         for (m, p) in &others {
             jet.draw_alpha(&mut gpu, &view, &env, *m, p, false);
         }
@@ -407,7 +543,7 @@ async fn main() {
             screen_h: sh,
             cockpit,
             instructor,
-            limiter: fc.lim.enabled,
+            limiter: if ship { sc.limit } else { fc.lim.enabled },
             aim_dir: instructor.then_some(aim_dir),
             time: sim_time,
             show_help,
@@ -440,7 +576,7 @@ async fn main() {
             let img = get_screen_data();
             let path = format!("{}/shot_{:02}_{:.0}s.png", hooks.shot_dir, shot_i, hooks.shots[shot_i]);
             img.export_png(&path);
-            println!("saved {path}  ias {:.0} km/h  M {:.2}  alt {:.0} m  agl {:.0}  nz {:.1}  pitch {:.1}  bank {:.1}  crashed {}", tl.ias * 3.6, tl.mach, a.pos.y, tl.radar_alt, tl.nz, tl.pitch, tl.bank, crashed);
+            println!("saved {path}  ias {:.0} km/h  M {:.2}  alt {:.0} m  agl {:.0}  nz {:.1}  pitch {:.1}  bank {:.1}  crashed {}", tl.ias * 3.6, tl.mach, tl.altitude, tl.radar_alt, tl.nz, tl.pitch, tl.bank, crashed);
             shot_i += 1;
         }
         if hooks.exit_after.is_some_and(|t| sim_time >= t) {
@@ -449,6 +585,31 @@ async fn main() {
         next_frame().await;
     }
     audio::shutdown();
+}
+
+/// The world moved its floating origin: move everything kept outside it along
+fn follow_rebase(rb: &Rebase, aim: &mut Aim, cam: &mut FlightCam, fx: &mut fx::Fx, prev_eye: &mut Option<Vec3>) {
+    aim.rebase(rb);
+    cam.rebase(rb);
+    fx.rebase(rb);
+    *prev_eye = prev_eye.map(|p| rb.pos(p));
+}
+
+/// A fresh world for the jet (on the runway, with a target flying a circuit) or the
+/// interceptor (on the apron pad)
+fn make_world(terrain: &Arc<Terrain>, jet: &AircraftParams, ship_p: &AircraftParams, ship: bool, hooks: &Hooks) -> World {
+    let spawn = if hooks.spawn_set { hooks.spawn } else if ship { Spawn::Pad } else { Spawn::Runway(0) };
+    let mut world = World::new(terrain.clone(), if ship { ship_p.clone() } else { jet.clone() }, spawn);
+    // spawned in space: coast (the air spawn sets cruise power)
+    if world.aircraft.tele.altitude > 60_000.0 || matches!(spawn, Spawn::Air { height, .. } if height > 60_000.0) {
+        world.aircraft.controls.throttle = 0.0;
+    }
+    // a second aircraft flying a loop around the valley, to chase (SKIES_TRAFFIC=0: none)
+    if std::env::var("SKIES_TRAFFIC").map_or(true, |v| v != "0") {
+        let tr = skies_core::traffic::Traffic::circuit(&world.ground(), jet.clone(), 4500.0, 700.0);
+        world.traffic.push(tr);
+    }
+    world
 }
 
 /// Where the aircraft is going: its velocity when moving, else its nose (level)

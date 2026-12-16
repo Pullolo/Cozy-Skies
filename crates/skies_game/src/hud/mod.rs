@@ -173,6 +173,16 @@ impl<'a> Hud<'a> {
     pub fn blink(&self, hz: f32, duty: f32) -> bool {
         (self.s.time * hz).fract() < duty
     }
+
+    /// Flying the space interceptor (thrusters, flight assist)
+    pub fn ship(&self) -> bool {
+        self.a.params.thrusters.is_some()
+    }
+
+    /// 0 in the air .. 1 in space
+    pub fn space(&self) -> f32 {
+        skies_core::atmosphere::space_factor(self.a.tele.altitude)
+    }
 }
 
 pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {

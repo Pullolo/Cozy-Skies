@@ -4,7 +4,7 @@
 use crate::aircraft::{Aircraft, AircraftEvent};
 use crate::control::{FlightControl, ControlMode};
 use crate::params::AircraftParams;
-use crate::terrain::Terrain;
+use crate::planet::{Ground, Rebase};
 use glam::{Quat, Vec3};
 
 /// Holds an indicated airspeed with the throttle (no afterburner): PI plus damping on the
@@ -51,8 +51,8 @@ pub struct Traffic {
 impl Traffic {
     /// A loop around the airfield: `radius` (m) from the runway centre, `height` (m) above
     /// the field, raised where the terrain below the route comes too close
-    pub fn circuit(terrain: &Terrain, params: AircraftParams, radius: f32, height: f32) -> Traffic {
-        let af = &terrain.airfield;
+    pub fn circuit(terrain: &Ground, params: AircraftParams, radius: f32, height: f32) -> Traffic {
+        let af = terrain.airfield();
         let c = af.runway.center;
         let n = 8;
         let mut route = Vec::with_capacity(n);
@@ -89,7 +89,7 @@ impl Traffic {
     }
 
     /// One physics step
-    pub fn step(&mut self, terrain: &Terrain, dt: f32) {
+    pub fn step(&mut self, terrain: &Ground, dt: f32) {
         self.prev_pos = self.aircraft.pos;
         self.prev_rot = self.aircraft.rot;
         let a = &self.aircraft;
@@ -122,6 +122,16 @@ impl Traffic {
         let c = self.fc.controls(a, &pilot, aim, dt);
         self.events.clear();
         self.aircraft.step(&c, terrain, dt, &mut self.events);
+    }
+
+    /// Move into a re-based local frame
+    pub fn rebase(&mut self, rb: &Rebase) {
+        self.aircraft.rebase(rb);
+        self.prev_pos = rb.pos(self.prev_pos);
+        self.prev_rot = rb.rot(self.prev_rot);
+        for p in &mut self.route {
+            *p = rb.pos(*p);
+        }
     }
 
     /// Interpolated pose for rendering

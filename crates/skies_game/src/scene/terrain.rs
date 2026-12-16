@@ -317,9 +317,10 @@ fn far_ring(t: &Terrain, land: &Land) -> MeshBuilder {
         for j in 0..=k {
             for i in 0..=k {
                 let (x, z) = (-b + i as f32 * s, -b + j as f32 * s);
-                // fall away towards the outer rim so the last band melts into the haze
-                let rim = super::land::smoothstep(half + 30_000.0, half + 48_000.0, x.abs().max(z.abs()));
-                h[j * (k + 1) + i] = t.natural(x, z) * (1.0 - rim * 0.5);
+                // the same relief as the physics (home terrain blending into the planet's own),
+                // bent onto the sphere by the shader; beyond it the planet mesh takes over
+                let e = skies_core::planet::elevation(t, skies_core::planet::dir_of_map(x as f64, z as f64));
+                h[j * (k + 1) + i] = e.ground.max(skies_core::planet::SEA_LEVEL + 2.0);
             }
         }
         let p = |i: usize, j: usize| Vec3::new(-b + i as f32 * s, h[j * (k + 1) + i], -b + j as f32 * s);

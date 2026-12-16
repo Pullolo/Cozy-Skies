@@ -8,7 +8,7 @@ use crate::atmosphere::{self, GRAVITY};
 use crate::engine::Engine;
 use crate::gear::{self, GearInput, WheelEvent, WheelState};
 use crate::params::{AircraftParams, Control};
-use crate::terrain::Terrain;
+use crate::planet::{self, Ground};
 use glam::{Quat, Vec3};
 
 /// What the pilot (or the instructor) asks of the aircraft. Stick axes are -1..1.
@@ -33,11 +33,17 @@ pub struct ControlInputs {
     pub nose_steer: f32,
     /// Pitch trim added to the stick (-1..1)
     pub pitch_trim: f32,
+    /// Thruster craft only: flight assist (kills drift so the craft goes where it points,
+    /// holds a hover when slow with the throttle closed)
+    pub assist: bool,
+    /// Thruster craft only: translation commands -1..1 (+ = up / right)
+    pub lift: f32,
+    pub strafe: f32,
 }
 
 impl Default for ControlInputs {
     fn default() -> Self {
-        ControlInputs { pitch: 0.0, roll: 0.0, yaw: 0.0, throttle: 0.0, afterburner: false, wheel_brake: 0.0, airbrake: false, flaps: 0, gear_down: true, nose_steer: 0.0, pitch_trim: 0.0 }
+        ControlInputs { pitch: 0.0, roll: 0.0, yaw: 0.0, throttle: 0.0, afterburner: false, wheel_brake: 0.0, airbrake: false, flaps: 0, gear_down: true, nose_steer: 0.0, pitch_trim: 0.0, assist: true, lift: 0.0, strafe: 0.0 }
     }
 }
 
@@ -219,6 +225,22 @@ pub struct Aircraft {
     buffet_phase: u32,
     gear_cmd_prev: bool,
     ab_prev: bool,
+    /// Thruster output as a fraction of each axis' maximum (body X/Y/Z, + = pushing the
+    /// craft that way), and the attitude torque fraction: for flames and sound
+    pub rcs: Vec3,
+    pub rcs_torque: Vec3,
+    /// Low parts of position and velocity (compensated summation): at orbital speed a step's
+    /// change of velocity is below f32 resolution of the velocity itself
+    pos_lo: Vec3,
+    vel_lo: Vec3,
+}
+
+/// a + b as a high part and the rounding error (Knuth two-sum), per component
+fn two_sum(a: Vec3, b: Vec3) -> (Vec3, Vec3) {
+    let s = a + b;
+    let bb = s - a;
+    let err = (a - (s - bb)) + (b - bb);
+    (s, err)
 }
 
 /// Rotate `cur` toward `target` at most `rate * dt`
@@ -259,6 +281,10 @@ impl Aircraft {
             buffet_phase: 0,
             gear_cmd_prev: !airborne,
             ab_prev: false,
+            pos_lo: Vec3::ZERO,
+            vel_lo: Vec3::ZERO,
+            rcs: Vec3::ZERO,
+            rcs_torque: Vec3::ZERO,
             params,
         };
         a.gear_cmd_prev = a.controls.gear_down;
@@ -269,6 +295,24 @@ impl Aircraft {
     pub fn on_ground(params: AircraftParams, ground: Vec3, heading: f32) -> Aircraft {
         let h = gear::rest_height(&params);
         Aircraft::new(params, ground + Vec3::Y * h, heading, 0.0)
+    }
+
+    /// Move the state into a re-based local frame (floating origin)
+    pub fn rebase(&mut self, rb: &planet::Rebase) {
+        let p = rb.pos_f64(self.pos.as_dvec3() + self.pos_lo.as_dvec3());
+        self.pos = p.as_vec3();
+        self.pos_lo = (p - self.pos.as_dvec3()).as_vec3();
+        let v = rb.dir_f64(self.vel.as_dvec3() + self.vel_lo.as_dvec3());
+        self.vel = v.as_vec3();
+        self.vel_lo = (v - self.vel.as_dvec3()).as_vec3();
+        self.rot = rb.rot(self.rot);
+        for w in &mut self.wheels {
+            w.rebase(rb);
+        }
+        if let Some(c) = &mut self.crashed {
+            c.pos = rb.pos(c.pos);
+            c.vel = rb.dir(c.vel);
+        }
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -396,8 +440,48 @@ impl Aircraft {
         0.5 * (lo + hi) * sign
     }
 
+    /// Thruster forces and torques (body frame). With the assist on, translation thrusters
+    /// steer the velocity onto the nose (and onto the strafe / climb speed asked for), with a
+    /// feed-forward of every other force (`f_other`, body frame, gravity included), so the
+    /// craft flies where it points within the thrusters' strength; slow with the throttle
+    /// closed it holds a hover. Off: the inputs fire the thrusters directly (Newtonian).
+    #[allow(clippy::too_many_arguments)]
+    fn thrusters(th: &crate::params::ThrusterParams, c: &ControlInputs, vel: Vec3, inv: Quat, f_other: Vec3, m: f32, on_ground: bool, agl: f32, gear: f32) -> (Vec3, Vec3, Vec3, Vec3) {
+        let torque_cmd = Vec3::new(c.pitch.clamp(-1.0, 1.0), -c.yaw.clamp(-1.0, 1.0), -c.roll.clamp(-1.0, 1.0));
+        let torque = torque_cmd * th.torque;
+        let v = inv * vel;
+        let max_pos = Vec3::new(th.side, th.lift_up, th.retro);
+        let max_neg = Vec3::new(th.side, th.lift_down, th.retro);
+        let mut want = Vec3::new(c.strafe * th.side, if c.lift >= 0.0 { c.lift * th.lift_up } else { c.lift * th.lift_down }, 0.0);
+        if c.airbrake {
+            // retro thrusters against the motion along the nose
+            want.z = th.retro * (v.z / 5.0).clamp(-1.0, 1.0) * -1.0;
+        }
+        if c.assist && !on_ground {
+            let mut target = Vec3::new(c.strafe * th.strafe_speed, c.lift * th.climb_speed, v.z);
+            // gear down near the ground: the descent slows for a soft touchdown
+            if gear > 0.5 {
+                target.y = target.y.max(-(1.2 + agl * 0.5));
+            }
+            let mut a = (target - v) / th.assist_tau - f_other / m;
+            let hover = c.throttle < 0.02 && v.length() < th.hover_speed;
+            a.z = if hover && !c.airbrake {
+                (0.0 - v.z) / th.assist_tau - f_other.z / m
+            } else {
+                want.z / m
+            };
+            want = a * m;
+        } else if c.assist && c.lift > 0.0 {
+            // lift off: climb at the asked speed
+            want.y = ((c.lift * th.climb_speed - v.y) / th.assist_tau * m - f_other.y).max(0.0);
+        }
+        let f = want.clamp(-max_neg, max_pos);
+        let frac = Vec3::new(f.x / th.side, if f.y >= 0.0 { f.y / th.lift_up } else { f.y / th.lift_down }, f.z / th.retro);
+        (f, torque, frac, torque_cmd)
+    }
+
     /// Advance the simulation by `dt` seconds.
-    pub fn step(&mut self, input: &ControlInputs, terrain: &Terrain, dt: f32, events: &mut Vec<AircraftEvent>) {
+    pub fn step(&mut self, input: &ControlInputs, terrain: &Ground, dt: f32, events: &mut Vec<AircraftEvent>) {
         if self.crashed.is_some() {
             return;
         }
@@ -445,8 +529,10 @@ impl Aircraft {
         let surfaces = *s;
 
         // ------------------------------------------------------------- air data
-        let rho = atmosphere::density(self.pos.y);
-        let a_sound = atmosphere::speed_of_sound(self.pos.y);
+        let alt = planet::altitude(self.pos);
+        let local_up = planet::up_at(self.pos);
+        let rho = atmosphere::density(alt);
+        let a_sound = atmosphere::speed_of_sound(alt);
         let inv = self.rot.inverse();
         let v_body = inv * self.vel;
         let tas = v_body.length();
@@ -465,7 +551,9 @@ impl Aircraft {
         let mut t_body = Vec3::ZERO;
         let omega = self.rates;
         // ground effect on induced drag (wing height above ground / span)
-        let ground_h = (self.pos.y - terrain.surface_height(self.pos.x, self.pos.z)).max(0.5);
+        // terrain never reaches this high: skip the ground queries (orbit, high flight)
+        let near_ground = alt < 12_000.0;
+        let ground_h = if near_ground { (self.pos.y - terrain.surface_height(self.pos.x, self.pos.z)).max(0.5) } else { 1.0e4 };
         let ge = {
             let r = 16.0 * ground_h / p.wingspan;
             r * r / (1.0 + r * r)
@@ -568,6 +656,7 @@ impl Aircraft {
         let omega_world = self.rot * omega;
         let mut wheel_events = Vec::new();
         let ginput = GearInput { brake: ctl.wheel_brake, steer: ctl.nose_steer, locked: surfaces.gear >= 0.999 };
+        let ginput = if near_ground { ginput } else { GearInput { locked: false, ..ginput } };
         let (fg, tg) = gear::step(p, &mut self.wheels, self.pos, self.rot, self.vel, omega_world, terrain, &ginput, dt, &mut wheel_events);
         f_body += inv * fg;
         t_body += inv * tg;
@@ -580,11 +669,9 @@ impl Aircraft {
         }
 
         // ------------------------------------------------------------- airframe vs ground
-        for h in &p.hull {
+        for h in p.hull.iter().filter(|_| near_ground) {
             let wp = self.pos + self.rot * h.pos;
-            let ground = terrain.height(wp.x, wp.z);
-            let water = ground < terrain.water_level;
-            let surf = ground.max(terrain.water_level);
+            let (surf, water) = terrain.contact(wp.x, wp.z);
             let pen = surf - wp.y;
             if pen <= 0.0 {
                 continue;
@@ -602,7 +689,7 @@ impl Aircraft {
                 continue;
             }
             // survivable scrape: stiff contact + friction
-            let n = Vec3::Y;
+            let n = planet::up_at(wp);
             let fn_ = (2.0e6 * pen + 1.5e5 * sink.max(0.0)).max(0.0);
             let vh = vp - n * vp.dot(n);
             let fr = if vh.length() > 0.05 { -vh.normalize() * fn_ * 0.5 } else { -vh * fn_ * 10.0 };
@@ -622,12 +709,25 @@ impl Aircraft {
             return;
         }
 
-        // ------------------------------------------------------------- integrate
+        // ------------------------------------------------------------- thrusters
         let m = p.mass;
-        let gravity_world = Vec3::new(0.0, -GRAVITY * m, 0.0);
+        let gravity_world = planet::gravity(self.pos) * m;
+        if let Some(th) = &p.thrusters {
+            let (f, t, frac, tfrac) = Self::thrusters(th, &ctl, self.vel, inv, f_body + inv * gravity_world, m, on_ground, self.tele.radar_alt, surfaces.gear);
+            f_body += f;
+            t_body += t;
+            self.rcs = frac;
+            self.rcs_torque = tfrac;
+        }
+
+        // ------------------------------------------------------------- integrate
         let f_world = self.rot * f_body + gravity_world;
-        self.vel += f_world / m * dt;
-        self.pos += self.vel * dt;
+        let (v, e) = two_sum(self.vel, f_world / m * dt + self.vel_lo);
+        self.vel = v;
+        self.vel_lo = e;
+        let (q, e) = two_sum(self.pos, (self.vel + self.vel_lo) * dt + self.pos_lo);
+        self.pos = q;
+        self.pos_lo = e;
         let inertia = p.inertia;
         let gyro = omega.cross(inertia * omega);
         let domega = (t_body - gyro) / inertia;
@@ -651,17 +751,19 @@ impl Aircraft {
         t.nz = accel_g.y;
         t.nz_smooth += (t.nz - t.nz_smooth) * (1.0 - (-dt * 8.0).exp());
         t.nz_max = t.nz_max.max(t.nz_smooth);
-        t.altitude = self.pos.y;
-        t.agl = self.pos.y - terrain.surface_height(self.pos.x, self.pos.z);
+        t.altitude = alt;
+        let surf_y = terrain.surface_height(self.pos.x, self.pos.z);
+        t.agl = self.pos.y - surf_y;
         let lowest = p.gear.iter().map(|g| (self.pos + self.rot * (g.attach - Vec3::Y * (g.length + g.wheel_radius))).y).fold(f32::MAX, f32::min);
-        t.radar_alt = (lowest - terrain.surface_height(self.pos.x, self.pos.z)).max(0.0);
-        t.vertical_speed = self.vel.y;
+        t.radar_alt = (lowest - surf_y).max(0.0);
+        let lu = local_up;
+        t.vertical_speed = self.vel.dot(lu);
         t.heading = fwd.x.atan2(-fwd.z).to_degrees().rem_euclid(360.0);
-        t.pitch = fwd.y.clamp(-1.0, 1.0).asin().to_degrees();
+        t.pitch = fwd.dot(lu).clamp(-1.0, 1.0).asin().to_degrees();
         // bank: angle of the right wing below the horizon, with inverted flight handled
-        t.bank = (-right.y).atan2(up.y).to_degrees();
+        t.bank = (-right.dot(lu)).atan2(up.dot(lu)).to_degrees();
         let sp = self.vel.length();
-        t.fpa = if sp > 1.0 { (self.vel.y / sp).clamp(-1.0, 1.0).asin().to_degrees() } else { 0.0 };
+        t.fpa = if sp > 1.0 { (self.vel.dot(lu) / sp).clamp(-1.0, 1.0).asin().to_degrees() } else { 0.0 };
         t.track = if sp > 1.0 { self.vel.x.atan2(-self.vel.z).to_degrees().rem_euclid(360.0) } else { t.heading };
         t.wheels_down = self.wheels.iter().filter(|w| w.contact).count() as u8;
         t.on_ground = t.wheels_down > 0;
