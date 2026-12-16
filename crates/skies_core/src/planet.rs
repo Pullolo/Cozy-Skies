@@ -278,18 +278,61 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Which world's relief: every planet has the same size and gravity (so the flight physics is
+/// the same everywhere), but its own continents, seas and mountains. The home planet also
+/// carries the detailed valley around the airfield.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Relief {
+    /// Noise seed (0 = the home planet's continents)
+    pub seed: u32,
+    /// The detailed home valley sits at the frame's north pole
+    pub home: bool,
+    /// Continent offset: higher = more land (home 0.07)
+    pub land: f32,
+    /// Scale of the mountain ranges (home 1)
+    pub mountains: f32,
+    /// Liquid seas fill the basins (else dry basins / frozen plains at the same height)
+    pub seas: bool,
+}
+
+impl Default for Relief {
+    fn default() -> Self {
+        Relief::HOME
+    }
+}
+
+impl Relief {
+    pub const HOME: Relief = Relief { seed: 0, home: true, land: 0.07, mountains: 1.0, seas: true };
+
+    fn offset(&self, k: f64) -> DVec3 {
+        if self.seed == 0 {
+            return DVec3::ZERO;
+        }
+        let h = |n: u32| hash3(self.seed as i32, n as i32, k as i32, 77) as f64 * 40.0;
+        DVec3::new(h(1), h(2), h(3))
+    }
+}
+
 /// The planet's own relief away from home (m above the sphere; below `SEA_LEVEL` = ocean):
 /// smooth continents with mountain belts, at wavelengths of tens of km and more, so the
 /// renderer's planet mesh can follow it. Home always sits on land.
 pub fn planet_elevation(u: DVec3) -> f32 {
+    relief_elevation(u, &Relief::HOME)
+}
+
+/// A world's relief (see `planet_elevation`)
+pub fn relief_elevation(u: DVec3, r: &Relief) -> f32 {
     // continent scale: ~8 blobs around the planet
-    let c = fbm3(u * 2.2 + DVec3::new(3.1, 7.7, 1.3), 5, 11);
-    let ridge = 1.0 - fbm3(u * 9.0 + DVec3::new(5.0, 1.0, 9.0), 4, 23).abs();
-    let mut e = (c + 0.07) * 2600.0;
+    let c = fbm3(u * 2.2 + DVec3::new(3.1, 7.7, 1.3) + r.offset(1.0), 5, 11 + r.seed);
+    let ridge = 1.0 - fbm3(u * 9.0 + DVec3::new(5.0, 1.0, 9.0) + r.offset(2.0), 4, 23 + r.seed).abs();
+    let mut e = (c + r.land) * 2600.0;
     // mountain ranges along ridge lines, inland
     let land = smooth(0.0, 500.0, e);
-    let ranges = smooth(0.0, 0.3, fbm3(u * 3.3 + DVec3::new(1.7, 4.2, 8.8), 3, 31) as f32);
-    e += land * ranges * ridge.powi(6) * 3400.0;
+    let ranges = smooth(0.0, 0.3, fbm3(u * 3.3 + DVec3::new(1.7, 4.2, 8.8) + r.offset(3.0), 3, 31 + r.seed));
+    e += land * ranges * ridge.powi(6) * 3400.0 * r.mountains;
+    if !r.home {
+        return e;
+    }
     // home continent: rolling land around the valley, ~250-500 m
     let home = smooth(0.985, 0.9995, u.y as f32);
     let home_e = 320.0 + fbm3(u * 40.0, 3, 5) * 180.0;
@@ -308,6 +351,16 @@ pub struct Elevation {
 /// Ground and water elevation at a planet-frame direction, blending the detailed home
 /// terrain into the planet relief
 pub fn elevation(t: &Terrain, u: DVec3) -> Elevation {
+    relief_at(t, &Relief::HOME, u)
+}
+
+/// Ground and water elevation of a world (`elevation` for any relief)
+pub fn relief_at(t: &Terrain, r: &Relief, u: DVec3) -> Elevation {
+    if !r.home {
+        let ground = relief_elevation(u, r);
+        let water = (r.seas && ground < SEA_LEVEL).then_some(SEA_LEVEL);
+        return Elevation { ground, water };
+    }
     let (mx, mz) = map_of_dir(u);
     let d = (mx * mx + mz * mz).sqrt() as f32;
     let (x, z) = (mx as f32, mz as f32);
@@ -343,11 +396,22 @@ pub fn elevation(t: &Terrain, u: DVec3) -> Elevation {
 pub struct Ground<'a> {
     pub terrain: &'a Terrain,
     pub frame: Frame,
+    pub relief: Relief,
 }
 
 impl<'a> Ground<'a> {
     pub fn new(terrain: &'a Terrain, frame: Frame) -> Ground<'a> {
-        Ground { terrain, frame }
+        Ground { terrain, frame, relief: Relief::HOME }
+    }
+
+    pub fn with_relief(terrain: &'a Terrain, frame: Frame, relief: Relief) -> Ground<'a> {
+        Ground { terrain, frame, relief }
+    }
+
+    /// Map distance from home at which the detailed valley no longer matters (infinite away
+    /// from the home planet)
+    fn home_inner(&self) -> f32 {
+        if self.relief.home { HOME_INNER } else { -1.0 }
     }
 
     pub fn airfield(&self) -> &Airfield {
@@ -369,7 +433,7 @@ impl<'a> Ground<'a> {
     }
 
     pub fn elevation(&self, x: f32, z: f32) -> Elevation {
-        elevation(self.terrain, self.dir(x, z))
+        relief_at(self.terrain, &self.relief, self.dir(x, z))
     }
 
     /// Ground height (local Y) under local (x, z)
@@ -402,7 +466,7 @@ impl<'a> Ground<'a> {
         let u = self.dir(x, z);
         let (mx, mz) = map_of_dir(u);
         let d = (mx * mx + mz * mz).sqrt() as f32;
-        let n_map = if d < HOME_INNER { self.terrain.normal(mx as f32, mz as f32) } else { Vec3::Y };
+        let n_map = if d < self.home_inner() { self.terrain.normal(mx as f32, mz as f32) } else { Vec3::Y };
         let tangent = DQuat::from_rotation_arc(DVec3::Y, u);
         self.frame.dir_to_local((tangent * n_map.as_dvec3()).as_vec3()).normalize()
     }
@@ -412,10 +476,10 @@ impl<'a> Ground<'a> {
         let u = self.dir(x, z);
         let (mx, mz) = map_of_dir(u);
         let d = (mx * mx + mz * mz).sqrt() as f32;
-        if d < HOME_INNER {
+        if d < self.home_inner() {
             return self.terrain.surface(mx as f32, mz as f32);
         }
-        let e = elevation(self.terrain, u);
+        let e = relief_at(self.terrain, &self.relief, u);
         if e.water.is_some_and(|w| w > e.ground) {
             Surface::Water
         } else if e.ground > 1500.0 {

@@ -211,3 +211,38 @@ fn climbs_to_orbit_by_pointing_and_boosting() {
     assert!(o.periapsis > 85_000.0, "periapsis {:.0}", o.periapsis);
     assert!(o.apoapsis < 140_000.0, "apoapsis {:.0}", o.apoapsis);
 }
+
+#[test]
+fn hyperspace_arrivals_coast_next_to_their_target() {
+    use skies_core::universe::{arrival, Place, Target, Universe};
+    let u = Universe::generate(7);
+    for place in [Place::Planet(1), Place::Poi(0, 0), Place::Poi(0, 1)] {
+        let target = Target { galaxy: 0, system: 0, place };
+        let t0 = 500.0;
+        let (pos, vel, fwd) = arrival(&u, &target, t0);
+        let mut r = Run::pad();
+        let loc = u.arrival_loc(&target);
+        r.world.relief = u.planet(loc).relief;
+        r.world.traffic.clear();
+        r.world.place(pos, vel, fwd);
+        r.pilot = r.world.aircraft.controls;
+        r.pilot.assist = false;
+        r.pilot.gear_down = false;
+        let a = r.world.aircraft.forward();
+        assert!(a.dot(r.world.frame.dir_to_local(fwd.as_vec3())) > 0.999, "faces its course");
+        r.fly(60.0, |a, _| a.forward());
+        let a = r.a();
+        assert!(a.crashed.is_none());
+        let p = r.world.frame.to_planet(a.pos);
+        if let Place::Poi(pl, i) = place {
+            let (pp, _) = u.planet(loc).pois[i].orbit.state(t0 + r.t as f64);
+            let d = (p - pp).length();
+            println!("{place:?} on planet {pl}: {d:.0} m from the point of interest after 60 s");
+            assert!(d > 2500.0 && d < 4500.0, "drifted to {d:.0} m");
+        } else {
+            let o = planet::orbit(a.pos, a.vel);
+            println!("{place:?}: orbit {:.1} x {:.1} km", o.periapsis / 1000.0, o.apoapsis / 1000.0);
+            assert!(o.periapsis > 140_000.0 && o.apoapsis < 160_000.0);
+        }
+    }
+}

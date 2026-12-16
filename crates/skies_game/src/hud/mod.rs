@@ -19,6 +19,8 @@
 mod demo;
 mod font;
 mod ladder;
+pub mod map;
+pub mod nav;
 mod overlay;
 mod paint;
 mod readouts;

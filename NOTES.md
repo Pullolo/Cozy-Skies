@@ -88,6 +88,21 @@ still weak, and what I would tune next.
   assist state, SPACE / ATMO %, apoapsis / periapsis, orbital period, true speed in thin
   air and the altitude in km above 20 km.
 
+- **Universe and travel:** `skies_core::universe` generates a seeded catalogue: 4 galaxies,
+  7–9 star systems each, 2–4 worlds per system (home: EMBERHOLD with MEADOWMERE, the home
+  planet, an ice and a desert world), gas giants, moons, rings, nebulae, black holes, and 1–3
+  points of interest per world on circular orbits (asteroid fields with a gate loop, derelict
+  stations, beacons). Only one planet is simulated at a time: every world has the home
+  planet's radius and gravity and its own `Relief` (seeded continents and ranges) and colour
+  palette (`PlanetLook`). Distances inside a system are compressed (a system unit is 20 000
+  km), so neighbours show as discs and crescents in the sky. The star map (`hud/map.rs`) sets
+  a course; the nav overlay (`hud/nav.rs`) shows the marker, the jump prompt, the next gate
+  and the toasts; `space/activity.rs` runs the jump, the discoveries and the activities.
+  Backdrop bodies are drawn in their own depth pass at a compressed distance
+  (`d' = 500 km * (d / 500 km)^0.4`, scaled by d'/d so they keep their apparent size), between
+  the sky and the planet; each is lit from its own direction to the star, so neighbours show
+  phases. Lighting in space follows the planet's shadow (no more night far from the planet).
+
 ## How it was made
 
 I wrote the core, the flight model, the control laws, the tests and the integration, and
@@ -289,6 +304,13 @@ Interceptor and planet (`tests/ship.rs`, `tests/behaviour.rs`):
 
 ## What works weakly
 
+- **Other worlds have no close-up scenery.** You can fly down to them (the physics uses
+  their real relief), but below a few km you only see the coarse planet mesh (cells of about
+  6 km), so the ground looks faceted and does not match the collision surface exactly.
+- **The universe holds still:** planets don't orbit their stars and don't spin, the gas
+  giants' storms don't move; only the points of interest go round their planets.
+- **The star map is keyboard and mouse only** (no gamepad navigation yet), and the jump has
+  no sound of its own.
 - **The model's stall is gentle and symmetric.** A wing drop happens only with sideslip, and
   there is no real spin model. In a stall the nose drops about 10° and the recovery dive is
   deep, about 300 m.

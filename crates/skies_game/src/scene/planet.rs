@@ -6,7 +6,8 @@ use crate::render::gpu::{Gpu, GpuMesh};
 use crate::render::mesh::{mix, MeshBuilder, MeshChunk, Vertex};
 use macroquad::math::Vec3;
 use skies_core::glam::DVec3;
-use skies_core::planet::{self, RADIUS_F64};
+use skies_core::planet::{self, Relief, RADIUS_F64};
+use skies_core::universe::WorldKind;
 use skies_core::terrain::Terrain;
 
 /// Grid cells along a cube face edge
@@ -26,28 +27,168 @@ fn face_dir(face: usize, a: f64, b: f64) -> DVec3 {
     v.normalize()
 }
 
-fn ground_color(u: DVec3, e: f32, slope: f32) -> [f32; 3] {
-    // ice caps around the planet's X axis (home sits on its "equator" belt)
-    let lat = u.x.abs() as f32;
-    let ice = ((lat - 0.88) / 0.06).clamp(0.0, 1.0);
-    let n = (planet_noise(u * 37.0) * 0.5 + 0.5) as f32;
-    let lowland = mix([0.24, 0.38, 0.17], [0.36, 0.42, 0.20], n);
-    let dry = mix([0.55, 0.48, 0.32], [0.45, 0.40, 0.28], n);
-    // a dry belt across the middle latitudes on one side
-    let desert = (((u.z as f32) * 1.6 - 0.2).clamp(0.0, 1.0) * (1.0 - lat * 1.2).clamp(0.0, 1.0)).powf(1.5);
-    let mut c = mix(lowland, dry, desert);
-    c = mix(c, [0.40, 0.37, 0.33], ((e - 1300.0) / 1100.0).clamp(0.0, 1.0));
-    c = mix(c, [0.34, 0.32, 0.30], (slope * 4.0).clamp(0.0, 0.6));
-    let snow = ((e - 2600.0) / 600.0).clamp(0.0, 1.0).max(ice);
-    c = mix(c, [0.92, 0.94, 0.97], snow);
-    // sand along the coast
-    mix(c, [0.76, 0.70, 0.52], (1.0 - e / 25.0).clamp(0.0, 1.0) * (1.0 - snow))
+/// Colours of a world: ground by height, seas, caps, and its sky
+#[derive(Clone, Copy, Debug)]
+pub struct PlanetLook {
+    pub low: [[f32; 3]; 2],
+    pub dry: [[f32; 3]; 2],
+    pub rock: [f32; 3],
+    pub snow: [f32; 3],
+    pub rock_line: f32,
+    pub snow_line: f32,
+    pub coast: [f32; 3],
+    pub shallow: [f32; 3],
+    pub deep: [f32; 3],
+    /// Dry basins below sea level (salt flats, ice, lava lakes)
+    pub basin: [f32; 3],
+    /// Ice caps from this |planet X| (above 1: none)
+    pub ice_lat: f32,
+    /// Strength of the dry belt
+    pub desert: f32,
+    pub sky_top: [f32; 3],
+    pub sky_horizon: [f32; 3],
+    pub fog: [f32; 3],
+    pub air: [f32; 3],
 }
 
-fn ocean_color(u: DVec3, depth: f32) -> [f32; 3] {
+impl PlanetLook {
+    pub fn of(kind: WorldKind) -> PlanetLook {
+        let home = PlanetLook {
+            low: [[0.24, 0.38, 0.17], [0.36, 0.42, 0.20]],
+            dry: [[0.55, 0.48, 0.32], [0.45, 0.40, 0.28]],
+            rock: [0.40, 0.37, 0.33],
+            snow: [0.92, 0.94, 0.97],
+            rock_line: 1300.0,
+            snow_line: 2600.0,
+            coast: [0.76, 0.70, 0.52],
+            shallow: [0.10, 0.36, 0.46],
+            deep: [0.03, 0.12, 0.30],
+            basin: [0.70, 0.66, 0.58],
+            ice_lat: 0.88,
+            desert: 1.0,
+            sky_top: [0.27, 0.50, 0.88],
+            sky_horizon: [0.76, 0.85, 0.95],
+            fog: [0.74, 0.82, 0.92],
+            air: [0.30, 0.55, 1.0],
+        };
+        match kind {
+            WorldKind::Verdant => home,
+            WorldKind::Ocean => PlanetLook {
+                low: [[0.20, 0.46, 0.22], [0.30, 0.52, 0.26]],
+                shallow: [0.08, 0.48, 0.56],
+                deep: [0.02, 0.14, 0.38],
+                coast: [0.88, 0.82, 0.62],
+                desert: 0.0,
+                ice_lat: 0.93,
+                sky_top: [0.22, 0.52, 0.92],
+                sky_horizon: [0.72, 0.88, 0.97],
+                fog: [0.70, 0.84, 0.94],
+                air: [0.25, 0.62, 1.0],
+                ..home
+            },
+            WorldKind::Desert => PlanetLook {
+                low: [[0.80, 0.56, 0.32], [0.74, 0.48, 0.28]],
+                dry: [[0.88, 0.66, 0.40], [0.70, 0.44, 0.26]],
+                rock: [0.56, 0.36, 0.24],
+                snow: [0.90, 0.80, 0.66],
+                rock_line: 900.0,
+                snow_line: 4500.0,
+                basin: [0.93, 0.88, 0.78],
+                desert: 1.0,
+                ice_lat: 0.97,
+                sky_top: [0.62, 0.52, 0.66],
+                sky_horizon: [0.98, 0.80, 0.62],
+                fog: [0.95, 0.80, 0.64],
+                air: [1.0, 0.62, 0.38],
+                ..home
+            },
+            WorldKind::Ice => PlanetLook {
+                low: [[0.86, 0.90, 0.95], [0.78, 0.84, 0.92]],
+                dry: [[0.70, 0.78, 0.88], [0.80, 0.86, 0.93]],
+                rock: [0.50, 0.55, 0.62],
+                snow: [0.97, 0.98, 1.0],
+                rock_line: 1600.0,
+                snow_line: 1800.0,
+                basin: [0.55, 0.75, 0.90],
+                coast: [0.80, 0.88, 0.96],
+                desert: 0.0,
+                ice_lat: 0.0,
+                sky_top: [0.42, 0.62, 0.90],
+                sky_horizon: [0.84, 0.92, 0.98],
+                fog: [0.86, 0.92, 0.98],
+                air: [0.50, 0.75, 1.0],
+                ..home
+            },
+            WorldKind::Lava => PlanetLook {
+                low: [[0.16, 0.14, 0.14], [0.22, 0.17, 0.15]],
+                dry: [[0.28, 0.22, 0.20], [0.20, 0.16, 0.15]],
+                rock: [0.30, 0.28, 0.28],
+                snow: [0.55, 0.52, 0.50],
+                rock_line: 1000.0,
+                snow_line: 3600.0,
+                basin: [1.0, 0.38, 0.08],
+                coast: [0.95, 0.45, 0.12],
+                desert: 0.0,
+                ice_lat: 2.0,
+                sky_top: [0.30, 0.18, 0.20],
+                sky_horizon: [0.80, 0.45, 0.32],
+                fog: [0.62, 0.38, 0.30],
+                air: [1.0, 0.42, 0.25],
+                ..home
+            },
+            WorldKind::Toxic => PlanetLook {
+                low: [[0.62, 0.52, 0.22], [0.52, 0.40, 0.30]],
+                dry: [[0.55, 0.38, 0.48], [0.62, 0.45, 0.36]],
+                rock: [0.40, 0.30, 0.38],
+                snow: [0.86, 0.84, 0.62],
+                shallow: [0.55, 0.62, 0.18],
+                deep: [0.22, 0.30, 0.10],
+                coast: [0.80, 0.72, 0.32],
+                desert: 0.6,
+                ice_lat: 2.0,
+                sky_top: [0.62, 0.58, 0.30],
+                sky_horizon: [0.92, 0.86, 0.52],
+                fog: [0.88, 0.82, 0.50],
+                air: [0.95, 0.85, 0.35],
+                ..home
+            },
+        }
+    }
+}
+
+/// Colour of the ground or sea at direction `u` (planet frame) with elevation `e`
+pub fn surface_color(u: DVec3, e: f32, water: bool, slope: f32, l: &PlanetLook) -> [f32; 3] {
+    if water {
+        ocean_color(u, -e, l)
+    } else {
+        ground_color(u, e, slope, l)
+    }
+}
+
+fn ground_color(u: DVec3, e: f32, slope: f32, l: &PlanetLook) -> [f32; 3] {
+    // ice caps around the planet's X axis (home sits on its "equator" belt)
     let lat = u.x.abs() as f32;
-    let ice = ((lat - 0.9) / 0.05).clamp(0.0, 1.0);
-    let c = mix([0.10, 0.36, 0.46], [0.03, 0.12, 0.30], (depth / 1500.0).clamp(0.0, 1.0).sqrt());
+    let ice = ((lat - l.ice_lat) / 0.06).clamp(0.0, 1.0);
+    let n = (planet_noise(u * 37.0) * 0.5 + 0.5) as f32;
+    let lowland = mix(l.low[0], l.low[1], n);
+    let dry = mix(l.dry[0], l.dry[1], n);
+    // a dry belt across the middle latitudes on one side
+    let desert = (((u.z as f32) * 1.6 - 0.2).clamp(0.0, 1.0) * (1.0 - lat * 1.2).clamp(0.0, 1.0)).powf(1.5) * l.desert;
+    let mut c = mix(lowland, dry, desert.min(1.0));
+    c = mix(c, l.rock, ((e - l.rock_line) / 1100.0).clamp(0.0, 1.0));
+    c = mix(c, l.rock, (slope * 4.0).clamp(0.0, 0.6));
+    let snow = ((e - l.snow_line) / 600.0).clamp(0.0, 1.0).max(ice);
+    c = mix(c, l.snow, snow);
+    // dry basins below sea level
+    c = mix(c, l.basin, (-e / 250.0).clamp(0.0, 1.0));
+    // sand along the coast
+    mix(c, l.coast, (1.0 - e.abs() / 25.0).clamp(0.0, 1.0) * (1.0 - snow))
+}
+
+fn ocean_color(u: DVec3, depth: f32, l: &PlanetLook) -> [f32; 3] {
+    let lat = u.x.abs() as f32;
+    let ice = ((lat - l.ice_lat - 0.02) / 0.05).clamp(0.0, 1.0);
+    let c = mix(l.shallow, l.deep, (depth / 1500.0).clamp(0.0, 1.0).sqrt());
     mix(c, [0.86, 0.90, 0.95], ice)
 }
 
@@ -56,14 +197,14 @@ fn planet_noise(p: DVec3) -> f64 {
     (p.x * 1.3 + (p.y * 0.7).sin() * 2.0).sin() * (p.z * 1.1 + (p.x * 0.9).cos()).cos()
 }
 
-fn build_face(t: &Terrain, face: usize) -> MeshChunk {
+fn build_face(t: &Terrain, relief: &Relief, look: &PlanetLook, face: usize) -> MeshChunk {
     let n1 = N + 1;
     let mut pos = Vec::with_capacity(n1 * n1);
     let mut info = Vec::with_capacity(n1 * n1);
     for j in 0..n1 {
         for i in 0..n1 {
             let u = face_dir(face, i as f64 / N as f64 * 2.0 - 1.0, j as f64 / N as f64 * 2.0 - 1.0);
-            let e = planet::elevation(t, u);
+            let e = planet::relief_at(t, relief, u);
             let water = e.water.is_some_and(|w| w > e.ground);
             let h = if water { e.water.unwrap() } else { e.ground };
             pos.push(u * (RADIUS_F64 + h as f64));
@@ -83,7 +224,7 @@ fn build_face(t: &Terrain, face: usize) -> MeshChunk {
                 nrm = -nrm;
             }
             let slope = (1.0 - nrm.dot(u)) as f32;
-            let (col, a) = if water { (ocean_color(u, -g), 255u8) } else { (ground_color(u, g, slope), 0u8) };
+            let (col, a) = (surface_color(u, g, water, slope, look), if water { 255u8 } else { 0u8 });
             let c = [(col[0] * 255.0) as u8, (col[1] * 255.0) as u8, (col[2] * 255.0) as u8, a];
             let n = if water { u.as_vec3() } else { nrm.as_vec3() };
             let pf = p.as_vec3();
@@ -116,10 +257,10 @@ pub struct PlanetMesh {
 }
 
 impl PlanetMesh {
-    pub fn build(t: &Terrain, gpu: &mut Gpu) -> PlanetMesh {
+    pub fn build(t: &Terrain, relief: &Relief, look: &PlanetLook, gpu: &mut Gpu) -> PlanetMesh {
         let t0 = std::time::Instant::now();
         let faces: Vec<MeshChunk> = std::thread::scope(|s| {
-            let hs: Vec<_> = (0..6).map(|f| s.spawn(move || build_face(t, f))).collect();
+            let hs: Vec<_> = (0..6).map(|f| s.spawn(move || build_face(t, relief, look, f))).collect();
             hs.into_iter().map(|h| h.join().expect("planet face")).collect()
         });
         let mb = MeshBuilder { chunks: faces };

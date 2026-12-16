@@ -38,6 +38,10 @@ pub struct Actions {
     pub stick_active: bool,
     /// Switch between the jet and the space interceptor
     pub switch_craft: bool,
+    /// Open the star map
+    pub map: bool,
+    /// Hyperjump key held
+    pub jump: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -256,6 +260,8 @@ impl Input {
         act.toggle_pause = is_key_pressed(KeyCode::P);
         act.trim = is_key_pressed(KeyCode::T);
         act.switch_craft = is_key_pressed(KeyCode::Tab);
+        act.map = is_key_pressed(KeyCode::M);
+        act.jump = key(KeyCode::J);
         self.pad_prev = pad;
         act
     }

@@ -9,6 +9,7 @@ mod input;
 mod models;
 mod render;
 mod scene;
+mod space;
 
 use camera::{Aim, CamInput, CamMode, FlightCam};
 use input::Input;
@@ -24,6 +25,8 @@ use skies_core::planet::{self, Rebase};
 use skies_core::ship::ShipControl;
 use skies_core::sim::{Spawn, World};
 use skies_core::terrain::Terrain;
+use skies_core::universe::{Place, Target};
+use space::activity::Nav;
 use std::sync::Arc;
 
 fn window_conf() -> Conf {
@@ -58,6 +61,28 @@ struct Hooks {
     ship: bool,
     /// SKIES_SPAWN was given (else each craft starts where it belongs)
     spawn_set: bool,
+    /// Start at a target (hyperjump arrival): SKIES_GOTO=galaxy,system,planet[,poi | ,bh]
+    goto: Option<Target>,
+    /// Course set at the start (same format): SKIES_COURSE
+    course: Option<Target>,
+    /// Open the star map at the start: SKIES_MAP=universe | galaxy | system | log
+    map: Option<String>,
+    /// Hold the jump key from this time (s): SKIES_JUMP_AT
+    jump_at: Option<f32>,
+}
+
+/// "g,s,p" (planet), "g,s,p,i" (point of interest), "g,s,bh" (black hole), "g,s" (system)
+fn parse_target(v: &str) -> Option<Target> {
+    let parts: Vec<&str> = v.split(',').map(str::trim).collect();
+    let n = |i: usize| parts.get(i).and_then(|x| x.parse::<usize>().ok());
+    let (galaxy, system) = (n(0)?, n(1)?);
+    let place = match (parts.get(2), n(2), n(3)) {
+        (Some(&"bh"), _, _) => Place::BlackHole,
+        (_, Some(p), Some(i)) => Place::Poi(p, i),
+        (_, Some(p), None) => Place::Planet(p),
+        _ => Place::System,
+    };
+    Some(Target { galaxy, system, place })
 }
 
 impl Hooks {
@@ -100,6 +125,10 @@ impl Hooks {
             manual: get("SKIES_MANUAL").is_some(),
             ship: get("SKIES_SHIP").is_some_and(|v| v != "0"),
             spawn_set: get("SKIES_SPAWN").is_some(),
+            goto: get("SKIES_GOTO").and_then(|v| parse_target(&v)),
+            course: get("SKIES_COURSE").and_then(|v| parse_target(&v)),
+            map: get("SKIES_MAP"),
+            jump_at: get("SKIES_JUMP_AT").and_then(|v| v.parse().ok()),
         }
     }
 }
@@ -284,7 +313,7 @@ async fn main() {
     let terrain = Arc::new(Terrain::generate(seed));
     let jet_params = AircraftParams::default();
     let ship_params = skies_core::ship::interceptor();
-    let mut ship = hooks.ship;
+    let mut ship = hooks.ship || hooks.goto.is_some();
     let mut world = make_world(&terrain, &jet_params, &ship_params, ship, &hooks);
     let mut input = Input::new(world.aircraft.controls);
     let mut sc = ShipControl::default();
@@ -298,7 +327,13 @@ async fn main() {
     let mut scene = Scene::build(&terrain, &mut gpu);
     let jet = JetModel::new(&mut gpu, &jet_params);
     let ship_model = ShipModel::new(&mut gpu, &ship_params);
-    let planet_mesh = scene::planet::PlanetMesh::build(&terrain, &mut gpu);
+    let mut space = space::Space::new(&terrain, &mut gpu);
+    let mut nav = Nav::default();
+    nav.start(&space);
+    nav.course = hooks.course;
+    let mut map = hud::map::MapState::new();
+    // where R puts the ship back (the last hyperjump's arrival; None: the spawn at home)
+    let mut last_arrival: Option<Target> = None;
     let mut fx = fx::Fx::new();
     let mut cam = FlightCam::new();
     if let Some(m) = hooks.cam {
@@ -311,17 +346,57 @@ async fn main() {
         input.grab(true);
     }
     let mut sim_time = 0.0f32;
+    // wall-clock run time (also runs while paused, in the map, during a jump): screenshots
+    let mut run_time = 0.0f32;
     let mut shot_i = 0usize;
     let mut paused = false;
     let mut show_help = false;
     let mut prev_eye: Option<Vec3> = None;
     let mut auto_state = AutoState::default();
+    if let Some(t) = hooks.goto {
+        arrive(t, &mut space, &mut world, &terrain, &mut gpu, &mut scene, &mut nav);
+        last_arrival = Some(t);
+        // closer look for screenshots: SKIES_GOTO_DIST=metres behind (and a little above)
+        if let (Place::Poi(_, i), Some(d)) = (t.place, std::env::var("SKIES_GOTO_DIST").ok().and_then(|v| v.parse::<f64>().ok())) {
+            let (c, v, ax) = space.poi_state(i);
+            world.place(c - ax.x_axis * d + ax.y_axis * d * 0.25, v, ax.x_axis * 0.97 - ax.y_axis * 0.25);
+            world.rebased = None;
+        }
+        input.reset(world.aircraft.controls);
+        input.pilot.assist = false;
+        input.pilot.gear_down = false;
+        aim = Aim::new(world.aircraft.forward());
+        cam.snap();
+    }
+    if let Some(level) = hooks.map.as_deref() {
+        map.open_at(&space, &nav);
+        let l = space.loc;
+        match level {
+            "universe" => map.level = hud::map::Level::Universe,
+            "galaxy" => map.level = hud::map::Level::Galaxy(l.galaxy),
+            "log" => map.log = true,
+            _ => {}
+        }
+    }
     loop {
         let dt = hooks.fixed_dt.unwrap_or_else(get_frame_time).min(0.1);
         let instructor = fc.mode == ControlMode::Instructor || ship;
-        let act = input.update(dt, instructor, ship);
+        let mut act = if map.open { input::Actions::default() } else { input.update(dt, instructor, ship) };
+        if hooks.jump_at.is_some_and(|t| run_time >= t) {
+            act.jump = true;
+        }
+        if act.map {
+            map.open_at(&space, &nav);
+            if !scripted {
+                input.grab(false);
+            }
+        }
         if act.switch_craft {
             ship = !ship;
+            // the jet lives at home: switching always goes back there
+            space.go_to(skies_core::universe::Loc::default(), &terrain, &mut gpu);
+            apply_look(&space, &mut scene);
+            last_arrival = None;
             world = make_world(&terrain, &jet_params, &ship_params, ship, &hooks);
             input.reset(world.aircraft.controls);
             fc.reset(&world.aircraft);
@@ -366,21 +441,37 @@ async fn main() {
             input.pilot.pitch_trim = (input.pilot.pitch_trim + input.pilot.pitch).clamp(-1.0, 1.0);
         }
         if act.reset {
-            world.reset(world.spawn);
-            input.reset(world.aircraft.controls);
+            match last_arrival {
+                Some(t) => {
+                    arrive(t, &mut space, &mut world, &terrain, &mut gpu, &mut scene, &mut nav);
+                    input.reset(world.aircraft.controls);
+                    input.pilot.assist = false;
+                    input.pilot.gear_down = false;
+                }
+                None => {
+                    world.reset(world.spawn);
+                    input.reset(world.aircraft.controls);
+                }
+            }
             fc.reset(&world.aircraft);
-            aim = Aim::new(flight_path(&world.aircraft));
+            aim = Aim::new(if last_arrival.is_some() { world.aircraft.forward() } else { flight_path(&world.aircraft) });
             fx.clear();
             cam.snap();
             paused = false;
             world.rebased = None;
+            prev_eye = None;
         }
         let instructor = fc.mode == ControlMode::Instructor || ship;
-        let space = skies_core::atmosphere::space_factor(world.aircraft.tele.altitude);
+        let space_f = skies_core::atmosphere::space_factor(world.aircraft.tele.altitude);
 
         // ------------------------------------------------------------------ aim
         let crashed = world.aircraft.crashed.is_some();
-        if let Some(kind) = hooks.auto.as_deref() {
+        if hooks.auto.as_deref() == Some("jump") {
+            // scripted: turn the nose to the course marker (then SKIES_JUMP_AT holds J)
+            if let Some((d, _)) = nav.course_dir {
+                aim = Aim::new(d);
+            }
+        } else if let Some(kind) = hooks.auto.as_deref() {
             if !crashed {
                 aim = Aim::new(auto_pilot(kind, &world, &mut input, &mut auto_state, dt));
             }
@@ -391,18 +482,44 @@ async fn main() {
                 aim.follow(flight_path(&world.aircraft), 5.0, dt);
             }
             // no horizon to level to in space
-            if space < 0.5 {
+            if space_f < 0.5 {
                 aim.level(dt);
             }
         }
         let aim_dir = aim.dir();
 
         // ------------------------------------------------------------------ simulate
-        let step_dt = if paused { 0.0 } else { dt };
+        let frozen = paused || map.open || nav.jump.is_some();
+        let step_dt = if frozen { 0.0 } else { dt };
         let pilot = input.pilot;
         let alpha = if ship { world.update_with(step_dt, |a, sdt| sc.controls(a, &pilot, aim_dir, sdt)) } else { world.update_with(step_dt, |a, sdt| fc.controls(a, &pilot, aim_dir, sdt)) };
         if let Some(rb) = world.rebased.take() {
             follow_rebase(&rb, &mut aim, &mut cam, &mut fx, &mut prev_eye);
+        }
+        // space: the orbits move on (not after a crash, so the wreck stays among the rocks)
+        if world.aircraft.crashed.is_none() {
+            space.clock += step_dt as f64;
+        }
+        if ship && world.aircraft.crashed.is_none() && space.collides(world.frame.to_planet(world.aircraft.pos), 5.0) {
+            world.collide();
+        }
+        // navigation, activities, the hyperjump
+        if !paused && !map.open {
+            let a = &world.aircraft;
+            let ppos = world.frame.to_planet(a.pos);
+            let pvel = world.frame.rot * a.vel.as_dvec3();
+            if let Some(arr) = nav.update(&space, &world.frame, ppos, pvel, a.forward(), a.tele.altitude, ship, act.jump, a.crashed.is_some(), dt) {
+                arrive(arr.target, &mut space, &mut world, &terrain, &mut gpu, &mut scene, &mut nav);
+                last_arrival = Some(arr.target);
+                input.reset(world.aircraft.controls);
+                input.pilot.assist = false;
+                input.pilot.gear_down = false;
+                sc = ShipControl::default();
+                aim = Aim::new(world.aircraft.forward());
+                fx.clear();
+                cam.snap();
+                prev_eye = None;
+            }
         }
         let events = world.take_events();
         sim_time += step_dt;
@@ -445,28 +562,37 @@ async fn main() {
         // the home scenery only while it can be in sight (it is drawn over the planet)
         let eye_alt = planet::altitude(view.eye).max(0.0);
         let horizon = (2.0 * planet::RADIUS * eye_alt).sqrt();
-        let near_home = world.frame.home_distance(view.eye) < 50_000.0 + horizon * 0.8 && eye_alt < 30_000.0;
+        let near_home = space.at_home() && world.frame.home_distance(view.eye) < 50_000.0 + horizon * 0.8 && eye_alt < 30_000.0;
         if near_home {
             scene.update(&mut gpu, &terrain, dt, scene_view.eye);
         }
         // light: the sun is fixed in the planet (= home) frame; daylight where the eye is
-        let sun_local = world.frame.dir_to_local(scene.env.sun_dir);
+        let sun_planet = if space.at_home() { scene.env.sun_dir } else { space.sun_dir() };
+        let sun_local = world.frame.dir_to_local(sun_planet);
         let eye_up = planet::up_at(view.eye);
-        let day = smoothstep(-0.12, 0.06, sun_local.dot(eye_up));
+        // daylight: by the sun's height in the air, by the planet's shadow out in space
+        let eye_p = world.frame.to_planet(view.eye);
+        let sun_p = sun_planet.as_dvec3();
+        let along = eye_p.dot(sun_p);
+        let off_axis = (eye_p - sun_p * along).length();
+        let unshadowed = if along > 0.0 { 1.0 } else { smoothstep(planet::RADIUS, planet::RADIUS * 1.04, off_axis as f32) };
+        let day = smoothstep(-0.12, 0.06, sun_local.dot(eye_up)).max(unshadowed);
         let thin = (-eye_alt / 9000.0).exp();
         let mut env = scene.env;
         env.time = sim_time;
         env.fog_density *= thin;
         env.sun_color = env.sun_color.map(|c| c * (0.08 + 0.92 * day));
-        env.ambient = env.ambient.map(|c| c * (0.12 + 0.88 * day) * (0.35 + 0.65 * (1.0 - space)));
+        // (a little more ambient on the night side in space, so the craft still reads)
+        env.ambient = env.ambient.map(|c| c * (0.12 + 0.88 * day).max(0.3 * space_f) * (0.35 + 0.65 * (1.0 - space_f)));
         env.night = env.night.max(1.0 - day);
+        if !space.at_home() {
+            let t = space.sun_tint();
+            env.sun_color = [env.sun_color[0] * t[0], env.sun_color[1] * t[1], env.sun_color[2] * t[2]];
+            env.fog_color = space.look.fog;
+        }
         let scene_env = env;
         env.sun_dir = sun_local;
-        gpu.space = render::gpu::SpaceLook {
-            space: skies_core::atmosphere::space_factor(eye_alt),
-            horizon_dip: -(1.0 - (planet::RADIUS / (planet::RADIUS + eye_alt)).powi(2)).max(0.0).sqrt(),
-            star_rot: world.frame.rot.as_quat(),
-        };
+        gpu.space = space.look_for(skies_core::atmosphere::space_factor(eye_alt), -(1.0 - (planet::RADIUS / (planet::RADIUS + eye_alt)).powi(2)).max(0.0).sqrt(), world.frame.rot.as_quat());
         gpu.scene_m = m_home;
         let model = Mat4::from_rotation_translation(rot, pos);
         let pose = JetPose::from_aircraft(a, sim_time);
@@ -501,13 +627,25 @@ async fn main() {
         }
         gpu.begin_scene(0, 0, (sw * dpi) as i32, (sh * dpi) as i32);
         scene.draw_sky(&mut gpu, &view, &env);
+        // the rest of the system, far out (own depth range), then the planet over it
+        {
+            let back_view = cam.view_range(aspect, space::BACK_NEAR, space::BACK_FAR);
+            let veil = (1.0 - gpu.space.space) * day;
+            let sky = render::mesh::mix(scene.sky_horizon, scene.sky_top, 0.5).map(|c| c * (0.1 + 0.9 * day));
+            space.draw_backdrop(&mut gpu, &back_view, &env, &world.frame, veil, sky, sim_time);
+            gpu.clear_depth();
+        }
         // the planet: near plane well out (the scenery covers the near ground)
         let p_near = (eye_alt * 0.3).clamp(20.0, 50_000.0);
-        let p_far = 3.0 * horizon + 400_000.0;
+        let mut p_far = 3.0 * horizon + 400_000.0;
+        if space.ring_extent() > 0.0 {
+            p_far = p_far.max((space.ring_extent() + 1.0) * planet::RADIUS + eye_alt);
+        }
         let planet_view = cam.view_range(aspect, p_near, p_far);
         let m_planet = Mat4::from_translation(Vec3::new(0.0, -planet::RADIUS, 0.0)) * Mat4::from_quat(world.frame.rot.inverse().as_quat());
         let cam_planet = world.frame.to_planet(view.eye).as_vec3();
-        gpu.draw_planet(&planet_mesh.mesh, &planet_view, m_planet, scene.env.sun_dir, cam_planet, env.fog_color, env.fog_density, gpu.space.space);
+        gpu.draw_planet(&space.planet.mesh, &planet_view, m_planet, sun_planet, cam_planet, env.fog_color, env.fog_density, gpu.space.space);
+        space.draw_own_rings(&mut gpu, &planet_view, &env, m_planet);
         gpu.clear_depth();
         if near_home {
             scene.draw_opaque(&mut gpu, &scene_view, &scene_env);
@@ -516,6 +654,7 @@ async fn main() {
         for (m, p) in &others {
             jet.draw(&mut gpu, &view, &env, *m, p, false);
         }
+        space.draw_pois(&mut gpu, &view, &env, &world.frame, sim_time, |i| nav.next_gate(i));
         // transparent: the clouds (far), then smoke, fire and vapour (near)
         if near_home && eye_alt < 15_000.0 {
             scene.draw_alpha(&mut gpu, &scene_view, &scene_env);
@@ -535,6 +674,7 @@ async fn main() {
         gpu.finish_frame(&scene.grade, sim_time);
 
         // ------------------------------------------------------------------ 2D
+        if !map.open {
         hud::draw(&hud::HudState {
             aircraft: a,
             view_proj: view.view_proj,
@@ -546,14 +686,36 @@ async fn main() {
             limiter: if ship { sc.limit } else { fc.lim.enabled },
             aim_dir: instructor.then_some(aim_dir),
             time: sim_time,
-            show_help,
-            paused,
+            show_help: show_help && !map.open,
+            paused: paused && !map.open,
             mouse_captured: input.grabbed || scripted,
             target: world.traffic.first().map(|t| {
                 let (p, _) = t.render_pose(alpha);
                 hud::TargetInfo { pos: p, vel: t.aircraft.vel }
             }),
         });
+        }
+        draw_nav(&space, &nav, &world, &view, sim_time, ship, map.open);
+        if map.open {
+            let ppos = world.frame.to_planet(world.aircraft.pos);
+            match map.frame(&space, &nav, ppos, dt) {
+                Some(hud::map::MapAction::Close) => {
+                    map.open = false;
+                    if !scripted {
+                        input.grab(true);
+                    }
+                }
+                Some(hud::map::MapAction::SetCourse(t)) => {
+                    nav.course = Some(t);
+                    nav.toast("COURSE SET", space.uni.target_name(&t));
+                    map.open = false;
+                    if !scripted {
+                        input.grab(true);
+                    }
+                }
+                None => {}
+            }
+        }
         // closing speed between the aircraft and the listener (Doppler): + = approaching
         let cam_vel = match prev_eye {
             Some(p) if step_dt > 0.0 => (view.eye - p) / step_dt,
@@ -568,18 +730,19 @@ async fn main() {
             cockpit,
             cam_distance: view.eye.distance(pos),
             closing_speed: if closing.is_finite() { closing.clamp(-400.0, 400.0) } else { 0.0 },
-            paused,
+            paused: paused || map.open || nav.jump.is_some(),
             dt,
         });
 
-        if shot_i < hooks.shots.len() && sim_time >= hooks.shots[shot_i] {
+        run_time += dt;
+        if shot_i < hooks.shots.len() && run_time >= hooks.shots[shot_i] {
             let img = get_screen_data();
             let path = format!("{}/shot_{:02}_{:.0}s.png", hooks.shot_dir, shot_i, hooks.shots[shot_i]);
             img.export_png(&path);
             println!("saved {path}  ias {:.0} km/h  M {:.2}  alt {:.0} m  agl {:.0}  nz {:.1}  pitch {:.1}  bank {:.1}  crashed {}", tl.ias * 3.6, tl.mach, tl.altitude, tl.radar_alt, tl.nz, tl.pitch, tl.bank, crashed);
             shot_i += 1;
         }
-        if hooks.exit_after.is_some_and(|t| sim_time >= t) {
+        if hooks.exit_after.is_some_and(|t| run_time >= t) {
             break;
         }
         next_frame().await;
@@ -620,4 +783,67 @@ fn flight_path(a: &skies_core::aircraft::Aircraft) -> Vec3 {
         let f = a.forward();
         Vec3::new(f.x, 0.0, f.z).normalize_or(Vec3::NEG_Z)
     }
+}
+
+/// The look of the world the ship is on: sky colours for the sky dome
+fn apply_look(space: &space::Space, scene: &mut Scene) {
+    scene.sky_top = space.look.sky_top;
+    scene.sky_horizon = space.look.sky_horizon;
+}
+
+/// Hyperjump arrival: switch the world to the target's planet and put the ship where the
+/// course ends (coasting in orbit, next to a point of interest, or facing a black hole)
+fn arrive(t: Target, space: &mut space::Space, world: &mut World, terrain: &Arc<Terrain>, gpu: &mut Gpu, scene: &mut Scene, nav: &mut Nav) {
+    let loc = space.uni.arrival_loc(&t);
+    space.go_to(loc, terrain, gpu);
+    apply_look(space, scene);
+    world.relief = space.uni.planet(loc).relief;
+    let (p, v, f) = skies_core::universe::arrival(&space.uni, &t, space.clock);
+    world.place(p, v, f);
+    world.rebased = None;
+    world.aircraft.controls.assist = false;
+    world.aircraft.controls.gear_down = false;
+    if !space.at_home() {
+        world.traffic.clear();
+    }
+    nav.arrived(space, t);
+}
+
+/// The navigation overlay: course marker, nearby places, jump prompt, toasts, the jump
+fn draw_nav(space: &space::Space, nav: &Nav, world: &World, view: &render::gpu::View, time: f32, ship: bool, map_open: bool) {
+    use hud::nav::{Marker, NavView};
+    let course = nav.course.zip(nav.course_dir).map(|(t, (dir, dist))| Marker { pos: view.eye + dir * 1000.0, name: space.uni.target_name(&t), dist: dist.label() });
+    let eye_planet = world.frame.to_planet(view.eye);
+    let pois = space
+        .pois
+        .iter()
+        .filter(|v| nav.course != Some(Target { galaxy: space.loc.galaxy, system: space.loc.system, place: Place::Poi(space.loc.planet, v.index) }))
+        .filter_map(|v| {
+            let (c, _, _) = space.poi_state(v.index);
+            let d = (c - eye_planet).length();
+            (d < 400_000.0 && d > 1500.0).then(|| Marker { pos: world.frame.to_local(c), name: space.uni.planet(space.loc).pois[v.index].name.clone(), dist: skies_core::universe::Distance::Metres(d).label() })
+        })
+        .collect();
+    let in_space = world.aircraft.tele.altitude > 60_000.0;
+    let prompt = match (nav.course, nav.block) {
+        (Some(t), None) => Some(format!("HOLD J: HYPERJUMP TO {}", space.uni.target_name(&t))),
+        (Some(_), Some(b)) => Some(b.label().to_string()),
+        (None, _) if ship && in_space => Some("M: STAR MAP".to_string()),
+        _ => None,
+    };
+    hud::nav::draw(&NavView {
+        view_proj: view.view_proj,
+        time,
+        course,
+        aligned: nav.block.is_none(),
+        prompt,
+        can_jump: nav.course.is_some() && nav.block.is_none(),
+        charge: nav.charge,
+        status: nav.status.clone(),
+        pois,
+        gate: nav.gate.map(|(g, i)| Marker { pos: world.frame.to_local(g), name: format!("GATE {}", i + 1), dist: skies_core::universe::Distance::Metres((g - eye_planet).length()).label() }),
+        toasts: &nav.toasts,
+        jump: nav.jump_fx(),
+        hidden: map_open || world.aircraft.crashed.is_some(),
+    });
 }

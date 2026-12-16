@@ -16,6 +16,13 @@ air thins out to vacuum between 60 and 85 km, gravity is a real central field, a
 enough speed you are in orbit. For that there is a second craft, the **Shrike**, a light
 VTOL space interceptor with thrusters and flight assist (Tab switches between the two).
 
+Out there is a small universe to travel: four galaxies with 7 to 9 star systems each, every
+system with its own worlds (verdant, ocean, desert, ice, lava, toxic), gas giants, moons,
+rings, nebulae and the odd black hole. Open the **star map** (M), pick a target, and the
+flight view shows a marker to **hyperjump** to it. Around the worlds there are things to
+do: asteroid fields with a ring of gates to race through, derelict stations to salvage and
+signal beacons to scan, and black holes and nebulae to observe for the logbook.
+
 ## Build and run
 
 ```sh
@@ -74,7 +81,9 @@ goes where the nose points.
 | B (hold) | Retro thrust (and brakes on the ground) |
 | G | Landing legs |
 | L | G limiter on / off |
-| C, R, P, H | Camera, reset (back to the pad), pause, help |
+| M | Star map |
+| J (hold) | Hyperjump to the course target (above 70 km, nose on the marker) |
+| C, R, P, H | Camera, reset (back to the pad, or the last hyperjump's arrival), pause, help |
 
 On a gamepad the right stick's vertical axis is thrust up / down and X toggles the assist.
 
@@ -152,6 +161,39 @@ Above 85 km there is no air: no lift, no drag, the fog and the sky fade to black
 come out and the planet's limb glows. The speed tape shows true speed there (and the
 altitude tape kilometres above 20 km).
 
+### Travelling: star map and hyperjump
+
+**The star map (M)** pauses the game. It has three levels: the universe (galaxies), a
+galaxy (its star systems along the arms) and a star system (the star, orbits, worlds with
+their points of interest, gas giants, a black hole). Arrows choose, Enter zooms in,
+Backspace (or right click) zooms out, and the mouse works too (click to choose, double-click
+to zoom in). The panel on the right says what the selection is, how far it is and what there
+is to do; **SET COURSE** (or T) sets it as the target and closes the map. L shows the
+logbook: everything discovered so far and what you have done.
+
+**The jump:** the course target gets an amber diamond in the flight view with its name and
+distance (an arrow at the screen edge when it is behind you). Climb above 70 km, turn the
+nose onto the marker (it fills in when you are lined up) and hold **J** for two seconds.
+The stars stretch, there is a flash, and the ship arrives: in a 150 km orbit over a new
+world, 3.5 km from a point of interest on its orbit (coasting along with it), or out by a
+black hole. Targets on the same planet closer than 30 km are not worth a jump: fly there.
+Every world has the same size and gravity as home (the flight model stays the same), but its
+own relief, colours and sky. The jet only lives at home: Tab takes you back there.
+
+**Things to do:**
+
+- **Asteroid fields:** hundreds of tumbling rocks (they are solid) with a loop of eight
+  gates. Fly through the lit one, and the next lights up; a marker shows where it is. The
+  clock starts at the first gate, and the logbook keeps your best time.
+- **Signal beacons:** fly within 2.5 km and the scanner decodes the signal in a few seconds.
+- **Derelict stations:** come within 120 m of the docking port (the blinking amber light at
+  the end of the hub) and hold your speed relative to the station under 4 m/s for four
+  seconds to salvage it. Mind the hub and the spinning ring.
+- **Black holes and nebulae:** point the nose at them for three seconds to observe or chart
+  them (nebulae from above 60 km).
+
+Discoveries and finished activities pop up as small notes at the top of the screen.
+
 ## Flight lab (headless)
 
 `cargo run --release -p skies_core --example flightlab -- [scenario] [--csv DIR] [--plot cols] [-q]`
@@ -175,9 +217,15 @@ constants live in one place: `crates/skies_core/src/params.rs`.
 | `SKIES_CAM=chase\|cockpit\|orbit:yaw,pitch,dist\|fixed:ex,ey,ez,tx,ty,tz` | Camera |
 | `SKIES_FOV=40` | Field of view override (degrees) |
 | `SKIES_AUTO=takeoff\|turn\|dive\|chase\|land\|boom` | Scripted pilot through the normal inputs (interceptor: `hover`, `climb`, `turn`) |
-| `SKIES_SHOTS=3,9,13` `SKIES_SHOT_DIR=dir` | Screenshots at these simulation times |
+| `SKIES_SHOTS=3,9,13` `SKIES_SHOT_DIR=dir` | Screenshots at these run times (s; the clock also runs while paused or in the map) |
 | `SKIES_FIXED_DT=0.05` `SKIES_EXIT_AFTER=20` | Fixed frame step and exit time (deterministic headless runs) |
 | `SKIES_HUD_DEMO=stall,grey,...` | Force HUD states for screenshots |
+| `SKIES_GOTO=g,s,p` / `g,s,p,i` / `g,s,bh` | Start in the interceptor at a hyperjump arrival: galaxy, system, planet (and point of interest `i`, or `bh` for the black hole) |
+| `SKIES_GOTO_DIST=700` | With a point of interest: start this many metres from it instead of 3.5 km |
+| `SKIES_COURSE=g,s,p...` | Course set at the start (same format) |
+| `SKIES_MAP=universe\|galaxy\|system\|log` | Open the star map at the start |
+| `SKIES_AUTO=jump` `SKIES_JUMP_AT=4` | Turn the nose to the course marker; hold J from this time (s) |
+| `SKIES_UNIVERSE=7` | Universe seed |
 | `SKIES_AUDIO_WAV=out.wav` | Render the sound to a WAV on the simulation clock |
 | `SKIES_QUALITY`, `SKIES_NOSHADOW`, `SKIES_DYNRES` | Rendering quality |
 
@@ -193,10 +241,14 @@ SKIES_AUTO=takeoff SKIES_FIXED_DT=0.1 SKIES_SHOTS=5,15,30 SKIES_EXIT_AFTER=30.2 
 - `crates/skies_core`: the simulation without graphics: atmosphere, aerodynamics
   (`aero.rs`), aircraft rigid body (`aircraft.rs`), engine, gear, aircraft parameters
   (`params.rs`), instructor and limiter (`control.rs`), terrain and airfield, the fixed-step
-  world (`sim.rs`), the target aircraft (`traffic.rs`) and the flight lab (`lab.rs`).
+  world (`sim.rs`), the target aircraft (`traffic.rs`), the flight lab (`lab.rs`) and the
+  universe catalogue (`universe.rs`: galaxies, systems, worlds, points of interest, orbits,
+  hyperjump arrivals).
   Behaviour tests are in `tests/behaviour.rs`.
 - `crates/skies_game`: the window: rendering (`render/`, from Cozy Rally), the scenery
-  (`scene/`), the jet model (`models/`), HUD (`hud/`), sound (`audio/`), cameras, input and
-  particle effects.
+  (`scene/`), the jet model (`models/`), HUD (`hud/`, with the star map in `hud/map.rs` and
+  the navigation overlay in `hud/nav.rs`), space around the planet (`space/`: backdrop
+  bodies, points of interest, activities and the hyperjump), sound (`audio/`), cameras, input
+  and particle effects.
 
 See `NOTES.md` for decisions, results and known weaknesses.

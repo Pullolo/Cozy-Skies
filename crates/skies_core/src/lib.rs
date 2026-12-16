@@ -14,6 +14,7 @@ pub mod params;
 pub mod planet;
 pub mod rng;
 pub mod ship;
+pub mod universe;
 pub mod sim;
 pub mod terrain;
 pub mod traffic;

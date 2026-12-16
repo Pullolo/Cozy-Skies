@@ -33,6 +33,8 @@ pub struct World {
     pub terrain: Arc<Terrain>,
     /// Where the local frame sits on the planet (floating origin)
     pub frame: Frame,
+    /// Which world's relief the ground has (the home planet by default)
+    pub relief: crate::planet::Relief,
     /// Frame change made by the last `update` / `reset`, for state kept outside the world
     /// (camera, effects, aim). Cleared at the start of each update.
     pub rebased: Option<Rebase>,
@@ -54,12 +56,12 @@ pub struct World {
 impl World {
     pub fn new(terrain: Arc<Terrain>, params: AircraftParams, spawn: Spawn) -> World {
         let (aircraft, frame) = Self::spawn_aircraft(&terrain, params, spawn);
-        World { frame, rebased: None, prev_pos: aircraft.pos, prev_rot: aircraft.rot, aircraft, terrain, acc: 0.0, time: 0.0, events: Vec::new(), spawn, last_steps: 0, traffic: Vec::new() }
+        World { frame, relief: crate::planet::Relief::HOME, rebased: None, prev_pos: aircraft.pos, prev_rot: aircraft.rot, aircraft, terrain, acc: 0.0, time: 0.0, events: Vec::new(), spawn, last_steps: 0, traffic: Vec::new() }
     }
 
     /// The ground in the current local frame
     pub fn ground(&self) -> Ground<'_> {
-        Ground::new(&self.terrain, self.frame)
+        Ground::with_relief(&self.terrain, self.frame, self.relief)
     }
 
     /// Place the aircraft for a spawn (given in home map coordinates): the local frame is
@@ -111,11 +113,39 @@ impl World {
         self.events.clear();
     }
 
+    /// Put the aircraft in flight at a planet-frame position and velocity (m, m/s), nose
+    /// along `forward` (planet frame), gear up, engine idle: hyperspace arrivals. The local
+    /// frame moves under it.
+    pub fn place(&mut self, pos: glam::DVec3, vel: glam::DVec3, forward: glam::DVec3) {
+        let params = self.aircraft.params.clone();
+        let frame = Frame { rot: glam::DQuat::from_rotation_arc(glam::DVec3::Y, pos.normalize()) };
+        self.rebased = None;
+        if self.frame != frame {
+            let rb = self.frame.change_to(frame);
+            self.apply_rebase(rb);
+        }
+        let p = self.frame.to_local(pos);
+        let mut a = Aircraft::new(params, p, 0.0, 100.0);
+        a.vel = self.frame.dir_to_local(vel.as_vec3() / vel.length().max(1e-9) as f32) * vel.length() as f32;
+        let f = self.frame.dir_to_local(forward.normalize().as_vec3());
+        let up = crate::planet::up_at(p);
+        let right = f.cross(up).normalize_or(Vec3::X);
+        let up2 = right.cross(f);
+        a.rot = Quat::from_mat3(&glam::Mat3::from_cols(right, up2, -f)).normalize();
+        a.controls.throttle = 0.0;
+        a.engine.throttle = 0.0;
+        self.aircraft = a;
+        self.prev_pos = self.aircraft.pos;
+        self.prev_rot = self.aircraft.rot;
+        self.acc = 0.0;
+        self.events.clear();
+    }
+
     /// Run one fixed physics step
     pub fn step(&mut self, input: &ControlInputs) {
         self.prev_pos = self.aircraft.pos;
         self.prev_rot = self.aircraft.rot;
-        let ground = Ground::new(&self.terrain, self.frame);
+        let ground = Ground::with_relief(&self.terrain, self.frame, self.relief);
         self.aircraft.step(input, &ground, DT, &mut self.events);
         for t in &mut self.traffic {
             t.step(&ground, DT);
@@ -182,6 +212,19 @@ impl World {
     pub fn render_pose(&self, alpha: f32) -> (Vec3, Quat) {
         let a = alpha.clamp(0.0, 1.0);
         (self.prev_pos.lerp(self.aircraft.pos, a), self.prev_rot.slerp(self.aircraft.rot, a))
+    }
+
+    /// The aircraft hit something that is not the ground (an asteroid, a station)
+    pub fn collide(&mut self) {
+        let a = &mut self.aircraft;
+        if a.crashed.is_some() {
+            return;
+        }
+        let info = crate::aircraft::CrashInfo { kind: crate::aircraft::CrashKind::Collision, pos: a.pos, vel: a.vel };
+        a.crashed = Some(info);
+        self.events.push(crate::aircraft::AircraftEvent::Crash(info));
+        a.vel = Vec3::ZERO;
+        a.rates = Vec3::ZERO;
     }
 
     pub fn take_events(&mut self) -> Vec<AircraftEvent> {

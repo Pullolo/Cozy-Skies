@@ -123,6 +123,7 @@ pub(super) fn crash(h: &Hud, p: &mut Painter, info: &CrashInfo) {
         CrashKind::GroundImpact => "GROUND IMPACT",
         CrashKind::HardLanding => "GEAR COLLAPSED - HARD LANDING",
         CrashKind::Water => "WATER IMPACT",
+        CrashKind::Collision => "COLLISION",
     };
     p.text(kind, c + vec2(0.0, 14.0 * k), 15.0 * k, Align::Center, 0.0, white);
     let speed = info.vel.length() * 3.6;
@@ -163,12 +164,13 @@ const SHIP_KEYS: &[(&str, &str, &str)] = &[
     ("F", "FLIGHT ASSIST ON / OFF", "OFF: COAST FREELY (ORBITS)"),
     ("B", "RETRO THRUST + BRAKES", ""),
     ("G", "LANDING LEGS", ""),
+    ("M", "STAR MAP: PICK A TARGET", ""),
+    ("J HOLD", "HYPERJUMP", "ABOVE 70 KM, NOSE ON THE MARKER"),
     ("TAB", "SWITCH TO THE JET", ""),
     ("C", "CAMERA", ""),
     ("R", "RESET", ""),
     ("L", "G LIMITER ON / OFF", ""),
     ("P", "PAUSE", ""),
-    ("TAB", "SWITCH TO THE INTERCEPTOR", ""),
     ("RMB / CTRL HOLD", "FREE LOOK", ""),
 ];
 

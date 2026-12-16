@@ -378,6 +378,12 @@ uniform vec4 params; // x out mode, y sun size, z glow strength, w time
 uniform vec4 params2; // x overcast, y lightning flash, z precipitation, w night
 uniform vec4 params3; // x aurora, y space (0 in the air .. 1 above it), z sine of the horizon dip
 uniform mat4 star_mat; // local direction -> planet frame (stars are fixed there)
+uniform vec4 neb_dir;  // xyz nebula heart (planet frame), w angular radius (rad)
+uniform vec4 neb_a;    // rgb inner colour, w strength
+uniform vec4 neb_b;    // rgb outer colour
+uniform vec4 band;     // xyz galaxy band normal, w strength
+uniform vec4 band_color;
+uniform vec4 air_color; // limb glow of this world's atmosphere
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
@@ -385,6 +391,14 @@ float vnoise(vec2 p) {
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// smooth 3D-ish noise on the sphere of directions (triplanar, no seams)
+float tnoise(vec3 d, float k) {
+    vec3 w = d * d;
+    w *= w;
+    w /= (w.x + w.y + w.z);
+    return vnoise(d.yz * k + 1.3) * w.x + vnoise(d.zx * k + 7.1) * w.y + vnoise(d.xy * k + 3.7) * w.z;
 }
 
 vec3 star_field(vec3 d, float t) {
@@ -409,11 +423,26 @@ vec3 star_field(vec3 d, float t) {
         vec3 tint = mix(vec3(0.75, 0.82, 1.0), vec3(1.0, 0.86, 0.7), hash(cell + 9.3));
         col += tint * star * (k == 0 ? 1.0 : 0.45);
     }
-    // milky way: a band of dust and faint stars
-    float band = exp(-pow(dot(d, normalize(vec3(0.3, 0.55, -0.78))) * 3.0, 2.0));
-    float dust = vnoise(uv * 11.0 + face * 5.0) * 0.6 + vnoise(uv * 31.0 + face * 3.0) * 0.4;
-    col += vec3(0.10, 0.10, 0.17) * band * (0.4 + dust);
-    col += vec3(0.16, 0.07, 0.14) * band * smoothstep(0.55, 0.9, vnoise(uv * 4.0 + face * 2.0)) * 0.6;
+    // the galaxy's own band: dust, faint stars and a warm glow, with dark lanes
+    float bd = dot(d, band.xyz);
+    float b = exp(-bd * bd * 9.0);
+    float dust = tnoise(d, 6.0) * 0.6 + tnoise(d, 17.0) * 0.4;
+    float lanes = smoothstep(0.45, 0.75, tnoise(d + vec3(3.1), 9.0)) * exp(-bd * bd * 60.0);
+    col += band_color.rgb * b * (0.35 + dust) * band.w * (1.0 - 0.7 * lanes);
+    col += vec3(0.16, 0.07, 0.14) * b * smoothstep(0.55, 0.9, tnoise(d, 2.5)) * 0.5 * band.w;
+    // nebula: soft clouds around its heart, two colours, wisps and a few embedded stars
+    float nc = dot(d, neb_dir.xyz);
+    float ang = acos(clamp(nc, -1.0, 1.0));
+    float shape = exp(-pow(ang / max(neb_dir.w, 0.01), 2.0) * 1.6);
+    if (shape > 0.003) {
+        float n1 = tnoise(d, 3.0) * 0.55 + tnoise(d, 7.0) * 0.3 + tnoise(d, 16.0) * 0.15;
+        float n2 = tnoise(d + vec3(5.3), 4.5) * 0.6 + tnoise(d + vec3(1.7), 12.0) * 0.4;
+        float cloud = smoothstep(0.32, 0.85, n1 * (0.55 + 0.6 * shape)) * shape;
+        float wisp = smoothstep(0.5, 0.9, n2) * shape;
+        vec3 nb = mix(neb_b.rgb, neb_a.rgb, smoothstep(0.2, 0.9, shape * n1 * 1.4));
+        col += nb * cloud * neb_a.w + neb_a.rgb * wisp * 0.35 * neb_a.w;
+        col *= 1.0 - smoothstep(0.62, 0.8, n2) * shape * 0.45;
+    }
     return col;
 }
 
@@ -476,7 +505,7 @@ void main() {
         float limb = exp(-max(y, 0.0) * mix(6.0, 55.0, space)) * smoothstep(-0.02, 0.004, y);
         float sun_side = 0.55 + 0.45 * max(dot(normalize(vec3(d.x, 0.0, d.z) + 1e-4), normalize(vec3(sun_dir.x, 0.0, sun_dir.z) + 1e-4)), 0.0);
         float lit = clamp(sun_dir.y * 4.0 + 0.6, 0.1, 1.0);
-        vec3 glow = mix(vec3(0.30, 0.55, 1.0), vec3(1.0, 0.62, 0.35), pow(sun_side, 6.0) * (1.0 - clamp(sun_dir.y * 3.0, 0.0, 1.0)) * 0.6) * lit * sun_side;
+        vec3 glow = mix(air_color.rgb, vec3(1.0, 0.62, 0.35), pow(sun_side, 6.0) * (1.0 - clamp(sun_dir.y * 3.0, 0.0, 1.0)) * 0.6) * lit * sun_side;
         col = col * air * air + glow * limb * (0.35 + 0.65 * space);
         vec3 sd = (star_mat * vec4(d, 0.0)).xyz;
         float stars = space * space * (1.0 - limb) * smoothstep(-0.05, 0.02, y);
@@ -806,6 +835,7 @@ varying vec3 v_pos;
 uniform vec3 sun_dir;    // planet frame
 uniform vec3 cam_pos;    // planet frame (relative to the centre)
 uniform vec3 fog_color;
+uniform vec3 air_color;
 uniform vec4 params;     // x out mode, y haze density near the ground (fog per m), z space, w radius
 void main() {
     vec3 n = normalize(v_normal);
@@ -827,7 +857,7 @@ void main() {
     float mu = clamp(dot(up, v), 0.0, 1.0);
     float path = 1.0 / (mu + 0.08);
     float veil = 1.0 - exp(-path * 0.10);
-    vec3 air = mix(vec3(0.34, 0.55, 0.95), vec3(1.0, 0.55, 0.3), smoothstep(0.35, 0.0, sun) * smoothstep(-0.2, 0.05, sun));
+    vec3 air = mix(air_color, vec3(1.0, 0.55, 0.3), smoothstep(0.35, 0.0, sun) * smoothstep(-0.2, 0.05, sun));
     // seen from inside the atmosphere the scenery's own haze does this job
     float from_space = 0.2 + 0.8 * params.z;
     col = mix(col, air * (0.15 + 0.95 * day), veil * (0.25 + 0.75 * day) * from_space);

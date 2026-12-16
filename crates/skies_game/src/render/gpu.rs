@@ -109,6 +109,12 @@ struct SkyUniforms {
     /// x aurora strength, y space factor, z sine of the horizon dip
     params3: [f32; 4],
     star_mat: Mat4,
+    neb_dir: [f32; 4],
+    neb_a: [f32; 4],
+    neb_b: [f32; 4],
+    band: [f32; 4],
+    band_color: [f32; 4],
+    air_color: [f32; 4],
 }
 
 fn sky_meta() -> ShaderMeta {
@@ -127,6 +133,12 @@ fn sky_meta() -> ShaderMeta {
                 UniformDesc::new("params2", UniformType::Float4),
                 UniformDesc::new("params3", UniformType::Float4),
                 UniformDesc::new("star_mat", UniformType::Mat4),
+                UniformDesc::new("neb_dir", UniformType::Float4),
+                UniformDesc::new("neb_a", UniformType::Float4),
+                UniformDesc::new("neb_b", UniformType::Float4),
+                UniformDesc::new("band", UniformType::Float4),
+                UniformDesc::new("band_color", UniformType::Float4),
+                UniformDesc::new("air_color", UniformType::Float4),
             ],
         },
     }
@@ -139,6 +151,7 @@ struct PlanetUniforms {
     sun_dir: [f32; 3],
     cam_pos: [f32; 3],
     fog_color: [f32; 3],
+    air_color: [f32; 3],
     params: [f32; 4],
 }
 
@@ -152,6 +165,7 @@ fn planet_meta() -> ShaderMeta {
                 UniformDesc::new("sun_dir", UniformType::Float3),
                 UniformDesc::new("cam_pos", UniformType::Float3),
                 UniformDesc::new("fog_color", UniformType::Float3),
+                UniformDesc::new("air_color", UniformType::Float3),
                 UniformDesc::new("params", UniformType::Float4),
             ],
         },
@@ -167,11 +181,34 @@ pub struct SpaceLook {
     pub horizon_dip: f32,
     /// Local directions -> planet frame (stars)
     pub star_rot: Quat,
+    /// Nebula heart (planet frame), angular radius (rad), colours (rgb + strength)
+    pub nebula_dir: Vec3,
+    pub nebula_size: f32,
+    pub nebula_a: [f32; 4],
+    pub nebula_b: [f32; 4],
+    /// Galaxy band normal (planet frame), strength and colour
+    pub band_dir: Vec3,
+    pub band: f32,
+    pub band_color: [f32; 3],
+    /// This world's atmosphere colour (limb glow, planet veil)
+    pub air: [f32; 3],
 }
 
 impl Default for SpaceLook {
     fn default() -> Self {
-        SpaceLook { space: 0.0, horizon_dip: 0.0, star_rot: Quat::IDENTITY }
+        SpaceLook {
+            space: 0.0,
+            horizon_dip: 0.0,
+            star_rot: Quat::IDENTITY,
+            nebula_dir: Vec3::Y,
+            nebula_size: 0.0,
+            nebula_a: [0.0; 4],
+            nebula_b: [0.0; 4],
+            band_dir: Vec3::new(0.3, 0.55, -0.78).normalize(),
+            band: 1.0,
+            band_color: [0.10, 0.10, 0.17],
+            air: [0.30, 0.55, 1.0],
+        }
     }
 }
 
@@ -1088,6 +1125,12 @@ impl Gpu {
             params2: [wl.overcast, wl.flash, wl.precip, env.night],
             params3: [env.aurora, self.space.space, self.space.horizon_dip, 0.0],
             star_mat: Mat4::from_quat(self.space.star_rot),
+            neb_dir: self.space.nebula_dir.extend(self.space.nebula_size).to_array(),
+            neb_a: self.space.nebula_a,
+            neb_b: self.space.nebula_b,
+            band: self.space.band_dir.extend(self.space.band).to_array(),
+            band_color: [self.space.band_color[0], self.space.band_color[1], self.space.band_color[2], 0.0],
+            air_color: [self.space.air[0], self.space.air[1], self.space.air[2], 0.0],
         };
         ctx.apply_uniforms(UniformsSource::table(&u));
         for c in &mesh.chunks {
@@ -1119,7 +1162,7 @@ impl Gpu {
         let ctx = ctx();
         ctx.apply_pipeline(&self.planet_pipe);
         depth_mask_on();
-        let u = PlanetUniforms { view_proj: view.view_proj, model, sun_dir: sun.to_array(), cam_pos: cam.to_array(), fog_color, params: [if self.target == Target::Scene { 1.0 } else { 0.0 }, haze, space, skies_core::planet::RADIUS] };
+        let u = PlanetUniforms { view_proj: view.view_proj, model, sun_dir: sun.to_array(), cam_pos: cam.to_array(), fog_color, air_color: self.space.air, params: [if self.target == Target::Scene { 1.0 } else { 0.0 }, haze, space, skies_core::planet::RADIUS] };
         ctx.apply_uniforms(UniformsSource::table(&u));
         for c in &mesh.chunks {
             ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: vec![] });

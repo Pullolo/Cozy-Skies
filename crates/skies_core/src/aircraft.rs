@@ -182,6 +182,8 @@ pub enum CrashKind {
     /// Belly / wing / nose hit the ground
     GroundImpact,
     Water,
+    /// Flew into something in space (an asteroid, a station)
+    Collision,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
