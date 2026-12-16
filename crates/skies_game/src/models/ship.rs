@@ -307,7 +307,9 @@ fn build_drive(m: &mut MeshBuilder, glow: &mut MeshBuilder, nozzle: Vec3, r: f32
     let ring: Vec<Vec3> = (0..16)
         .map(|k| {
             let a = k as f32 / 16.0 * std::f32::consts::TAU;
-            Vec3::new(nozzle.x + a.cos() * r, nozzle.y + a.sin() * r, nozzle.z - 0.15)
+            // well inside the bell, clear of the hull's rear cap at z 6.0 (5 cm from it, the
+            // disc z-fought with the cap on coarse depth buffers)
+            Vec3::new(nozzle.x + a.cos() * r, nozzle.y + a.sin() * r, nozzle.z)
         })
         .collect();
     cap(glow, &ring, Vec3::Z, [255, 255, 255, 255]);
@@ -465,7 +467,9 @@ impl ShipModel {
         let flick = 1.0 + 0.05 * (pose.time * 47.0).sin();
         let e = (0.35 + 1.4 * spool + 1.6 * ab) * flick;
         let tint = [e * (0.45 + 0.35 * ab), e * (0.75 + 0.05 * ab), e * 1.15, 1.0];
-        gpu.draw(&self.glow, view, env, model, &DrawParams { tint, unlit: 1.0, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
+        // glow surfaces sit just on the hull: pulled towards the eye so they always win the
+        // depth test against what they lie on
+        gpu.draw(&self.glow, view, env, model, &DrawParams { tint, unlit: 1.0, cast_shadow: false, receive_shadow: false, pull: 0.002, ..Default::default() }, false);
         // manoeuvring thrusters: pale cyan flares per group
         let r = pose.rcs;
         let t = pose.torque;
@@ -473,7 +477,7 @@ impl ShipModel {
         for (mesh, &l) in self.rcs.iter().zip(lvl.iter()) {
             let base = 0.12 + 0.25 * env.night;
             let e = base + 2.6 * l.clamp(0.0, 1.0);
-            gpu.draw(mesh, view, env, model, &DrawParams { tint: [e * 0.7, e * 0.95, e * 1.2, 1.0], unlit: 1.0, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
+            gpu.draw(mesh, view, env, model, &DrawParams { tint: [e * 0.7, e * 0.95, e * 1.2, 1.0], unlit: 1.0, cast_shadow: false, receive_shadow: false, pull: 0.002, ..Default::default() }, false);
         }
         let k = 0.9 + 1.2 * env.night;
         let blink = if (pose.time * 1.1).fract() < 0.08 { 3.0 } else { 1.0 };
