@@ -845,6 +845,24 @@ uniform vec3 cam_pos;    // planet frame (relative to the centre)
 uniform vec3 fog_color;
 uniform vec3 air_color;
 uniform vec4 params;     // x out mode, y haze density near the ground (fog per m), z space, w radius
+uniform vec3 cloud_col;  // sunlit cloud colour
+uniform vec4 cloud;      // x cover, y noise seed, z layer visibility
+// value noise for the cloud layer (the same as scene::planet::cloud_density on the CPU)
+float c_hash(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+float c_noise(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float x00 = mix(c_hash(i), c_hash(i + vec3(1.0, 0.0, 0.0)), u.x);
+    float x10 = mix(c_hash(i + vec3(0.0, 1.0, 0.0)), c_hash(i + vec3(1.0, 1.0, 0.0)), u.x);
+    float x01 = mix(c_hash(i + vec3(0.0, 0.0, 1.0)), c_hash(i + vec3(1.0, 0.0, 1.0)), u.x);
+    float x11 = mix(c_hash(i + vec3(0.0, 1.0, 1.0)), c_hash(i + vec3(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
 void main() {
     vec3 n = normalize(v_normal);
     vec3 up = normalize(v_pos);
@@ -861,6 +879,19 @@ void main() {
     // sun glint on the oceans
     vec3 h = normalize(sun_dir + v);
     col += water * pow(max(dot(n, h), 0.0), 60.0) * 0.9 * day * vec3(1.0, 0.95, 0.85);
+    // cloud layer seen from above: the same big patches the cumulus near the ground follow,
+    // broken up finer here, with darker shaded edges
+    if (cloud.z > 0.001) {
+        vec3 cp = up * 9.0 + vec3(cloud.y);
+        float cn = (c_noise(cp) * 0.5 + c_noise(cp * 2.03) * 0.25 + c_noise(cp * 4.01) * 0.125 + c_noise(cp * 8.0) * 0.0625) / 0.9375;
+        float th = 0.72 - 0.42 * cloud.x;
+        float big = smoothstep(th - 0.08, th + 0.08, cn);
+        float fine = c_noise(cp * 11.0) * 0.55 + c_noise(cp * 23.0) * 0.3 + c_noise(cp * 47.0) * 0.15;
+        float dens = smoothstep(0.3, 0.75, big * (0.45 + 0.75 * fine));
+        float cl = max(sun, 0.0);
+        vec3 cc = cloud_col * (0.18 * day + 0.95 * smoothstep(-0.05, 0.35, sun) * (0.75 + 0.25 * cl)) * mix(0.8, 1.0, fine);
+        col = mix(col, cc, dens * cloud.z * 0.95);
+    }
     // atmosphere: a blue veil thickening towards the limb, warm at the terminator
     float mu = clamp(dot(up, v), 0.0, 1.0);
     float path = 1.0 / (mu + 0.08);

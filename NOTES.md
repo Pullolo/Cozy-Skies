@@ -133,7 +133,27 @@ still weak, and what I would tune next.
   water or on steep slopes. The ground under it comes from `skies_core::planet::relief_detail`
   (hills, rough ground, dune fields, mesa terraces, tuned per kind of world), which the
   physics uses too, so what you see is what you land on. The planet mesh keeps using the
-  coarse relief (`relief_at_coarse`), so it stays smooth from orbit.
+  coarse relief (`relief_at_coarse`), so it stays smooth from orbit. It fades in between 90
+  and 65 km (drawn blended until then), and the outer 14 cells of its coarsest level (about
+  7 km) are a separate blended mesh whose vertex alpha falls to 0 at the edge, so it melts
+  into the planet mesh instead of ending at a line.
+- **Clouds on other worlds:** one cloud-cover function (`scene::planet::cloud_density`, 3-D
+  value noise on the unit sphere, about 70 km cells) is used twice: in the planet shader as
+  a cloud layer seen from above (with finer noise breaking it into cells, visible from 9 km
+  up, fully from 22 km), and on the CPU for cumulus near the ground (`scene/world_clouds.rs`):
+  2.6 km lattice cells fixed to the planet, each with its own seed, get a cloud with the
+  chance the cover gives, built from the same puffs as the home clouds and bent onto the
+  sphere from an anchor near the camera (rebuilt, about 2 ms, after 9 km of travel; built
+  out to 30 km so nothing pops inside the 19 km fade). Colours, cover and cloud base are per
+  kind of world (`PlanetLook`). Home keeps its valley cumulus and gets the layer from orbit.
+- **Entry brake:** coming down from orbit the craft can arrive at 2.5 km/s in air too thin to
+  slow it, and the retro thrusters (then 1.2 g) needed 150 km to stop it. With the assist on
+  and below 85 km, the speed through the air now bleeds off towards a safe speed for the
+  height (550 m/s + 0.045 per metre: 1450 m/s at 20 km, 2350 m/s at 40 km), at most 5 g,
+  fading in from the edge of space (`ThrusterParams::entry_*`). It works on the velocity
+  directly (like the vector drive), not as a force, so it doesn't load the pilot. The retro
+  thrusters went to 2.5 g. A dive at 40 degrees, boosting until 40 km, is down to 1000 m/s at
+  10 km, and B held from 3 km above the ground stops it about 1 km up (tested).
 
 ## How it was made
 
@@ -337,9 +357,9 @@ Interceptor and planet (`tests/ship.rs`, `tests/behaviour.rs`):
 ## What works weakly
 
 - **Other worlds' close-up ground is plain geometry:** the surface patch has vertex colours
-  but no textures, a hard edge 23 km out where it meets the planet mesh (hidden by haze on
-  most worlds, visible from a few km up in clear air), and no clouds. Bright snow and salt
-  flats look washed out.
+  but no textures. Bright snow and salt flats look washed out. The cloud layer seen from
+  above lies on the planet mesh (no height, no shadows on the ground), and between about 9
+  and 20 km both it and the cumulus show, which can look doubled.
 - **The universe holds still:** planets don't orbit their stars and don't spin, the gas
   giants' storms don't move; only the points of interest go round their planets.
 - **The star map is keyboard and mouse only** (no gamepad navigation yet), and the jump has

@@ -189,8 +189,15 @@ black hole. Targets on the same planet closer than 30 km are not worth a jump: f
 Every world has the same size and gravity as home (the flight model stays the same), but its
 own relief, colours and sky. Fly down to any of them: close up each has its own
 ground (dunes and mesas in deserts, ice spires, basalt fields with glowing vents, forests,
-giant mushrooms and glowing crystals) that you can land on. Coming down from orbit, the
-ship's reference slowly changes from the orbit to the ground. The jet only lives at home:
+giant mushrooms and glowing crystals) that you can land on, and its own clouds (white
+cumulus, golden desert puffs, grey ash over lava, yellow-green ones over toxic worlds),
+which you also see from orbit as a cloud layer. Coming down from orbit, the ship's reference
+slowly changes from the orbit to the ground, and with the assist on the **entry brake**
+bleeds off speed through the air (ENTRY BRAKE on the HUD, a glowing sheath around the
+nose), so even a dive at full boost comes into the low air slow enough to stop. B (the
+retro thrusters, 2.5 g) does the rest: from about 3 km above the ground it stops the ship
+with room to spare. The close-up ground fades in on the way down and melts into the planet
+at its edge. The jet only lives at home:
 Tab takes you back there.
 
 **Things to do:**
@@ -236,6 +243,7 @@ constants live in one place: `crates/skies_core/src/params.rs`.
 | `SKIES_GOTO=g,s,p` / `g,s,p,i` / `g,s,bh` | Start in the interceptor at a hyperjump arrival: galaxy, system, planet (and point of interest `i`, or `bh` for the black hole) |
 | `SKIES_GOTO_DIST=700` | With a point of interest: start this many metres from it instead of 3.5 km |
 | `SKIES_GOTO_ALT=300` | With a planet: start this many metres above its ground instead of in orbit |
+| `SKIES_GOTO_SPEED=2600` | With `SKIES_GOTO_ALT`: start at this speed along the nose (diving 14°) |
 | `SKIES_COURSE=g,s,p...` | Course set at the start (same format) |
 | `SKIES_MAP=universe\|galaxy\|system\|log` | Open the star map at the start |
 | `SKIES_AUTO=jump` `SKIES_JUMP_AT=4` | Turn the nose to the course marker; hold J from this time (s) |

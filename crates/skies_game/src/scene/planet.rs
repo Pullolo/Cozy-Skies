@@ -49,6 +49,12 @@ pub struct PlanetLook {
     pub sky_horizon: [f32; 3],
     pub fog: [f32; 3],
     pub air: [f32; 3],
+    /// Clouds: sunlit and shadowed colour, how much of the sky they cover (0..1) and the
+    /// height of their base above the ground (m)
+    pub cloud_lit: [f32; 3],
+    pub cloud_shadow: [f32; 3],
+    pub cloud_cover: f32,
+    pub cloud_base: f32,
 }
 
 impl PlanetLook {
@@ -70,6 +76,10 @@ impl PlanetLook {
             sky_horizon: [0.76, 0.85, 0.95],
             fog: [0.74, 0.82, 0.92],
             air: [0.30, 0.55, 1.0],
+            cloud_lit: [1.0, 0.985, 0.95],
+            cloud_shadow: [0.52, 0.57, 0.67],
+            cloud_cover: 0.5,
+            cloud_base: 1500.0,
         };
         match kind {
             WorldKind::Verdant => home,
@@ -84,6 +94,8 @@ impl PlanetLook {
                 sky_horizon: [0.72, 0.88, 0.97],
                 fog: [0.70, 0.84, 0.94],
                 air: [0.25, 0.62, 1.0],
+                cloud_cover: 0.62,
+                cloud_base: 1100.0,
                 ..home
             },
             WorldKind::Desert => PlanetLook {
@@ -100,6 +112,10 @@ impl PlanetLook {
                 sky_horizon: [0.98, 0.80, 0.62],
                 fog: [0.95, 0.80, 0.64],
                 air: [1.0, 0.62, 0.38],
+                cloud_lit: [1.0, 0.92, 0.80],
+                cloud_shadow: [0.70, 0.56, 0.50],
+                cloud_cover: 0.2,
+                cloud_base: 3200.0,
                 ..home
             },
             WorldKind::Ice => PlanetLook {
@@ -117,6 +133,10 @@ impl PlanetLook {
                 sky_horizon: [0.84, 0.92, 0.98],
                 fog: [0.86, 0.92, 0.98],
                 air: [0.50, 0.75, 1.0],
+                cloud_lit: [0.97, 0.99, 1.0],
+                cloud_shadow: [0.58, 0.66, 0.80],
+                cloud_cover: 0.5,
+                cloud_base: 900.0,
                 ..home
             },
             WorldKind::Lava => PlanetLook {
@@ -134,6 +154,10 @@ impl PlanetLook {
                 sky_horizon: [0.80, 0.45, 0.32],
                 fog: [0.62, 0.38, 0.30],
                 air: [1.0, 0.42, 0.25],
+                cloud_lit: [0.58, 0.52, 0.50],
+                cloud_shadow: [0.24, 0.19, 0.19],
+                cloud_cover: 0.45,
+                cloud_base: 2600.0,
                 ..home
             },
             WorldKind::Toxic => PlanetLook {
@@ -150,6 +174,10 @@ impl PlanetLook {
                 sky_horizon: [0.92, 0.86, 0.52],
                 fog: [0.88, 0.82, 0.50],
                 air: [0.95, 0.85, 0.35],
+                cloud_lit: [0.94, 0.96, 0.62],
+                cloud_shadow: [0.50, 0.57, 0.30],
+                cloud_cover: 0.58,
+                cloud_base: 1800.0,
                 ..home
             },
         }
@@ -190,6 +218,44 @@ fn ocean_color(u: DVec3, depth: f32, l: &PlanetLook) -> [f32; 3] {
     let ice = ((lat - l.ice_lat - 0.02) / 0.05).clamp(0.0, 1.0);
     let c = mix(l.shallow, l.deep, (depth / 1500.0).clamp(0.0, 1.0).sqrt());
     mix(c, [0.86, 0.90, 0.95], ice)
+}
+
+/// Cloud cover at direction `u` (planet frame) on a world: 0 clear .. 1 overcast. The same
+/// value noise as the planet shader's cloud layer (`PLANET_FS`), so the cumulus near the
+/// ground sit where the layer seen from above has its clouds
+pub fn cloud_density(u: DVec3, seed: f32, cover: f32) -> f32 {
+    let p = u.as_vec3() * CLOUD_SCALE + Vec3::splat(seed);
+    let n = (cloud_noise(p) * 0.5 + cloud_noise(p * 2.03) * 0.25 + cloud_noise(p * 4.01) * 0.125 + cloud_noise(p * 8.0) * 0.0625) / 0.9375;
+    let th = 0.72 - 0.42 * cover;
+    let x = ((n - th + 0.08) / 0.16).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Scale of the cloud noise on the unit sphere (one cell about 70 km)
+pub const CLOUD_SCALE: f32 = 9.0;
+
+fn cloud_hash(p: Vec3) -> f32 {
+    let mut q = Vec3::new(fract(p.x * 0.1031), fract(p.y * 0.1031), fract(p.z * 0.1031));
+    let d = q.dot(Vec3::new(q.z, q.y, q.x) + Vec3::splat(31.32));
+    q += Vec3::splat(d);
+    fract((q.x + q.y) * q.z)
+}
+
+fn fract(x: f32) -> f32 {
+    x - x.floor()
+}
+
+fn cloud_noise(p: Vec3) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let h = |x: f32, y: f32, z: f32| cloud_hash(i + Vec3::new(x, y, z));
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = lerp(h(0.0, 0.0, 0.0), h(1.0, 0.0, 0.0), u.x);
+    let x10 = lerp(h(0.0, 1.0, 0.0), h(1.0, 1.0, 0.0), u.x);
+    let x01 = lerp(h(0.0, 0.0, 1.0), h(1.0, 0.0, 1.0), u.x);
+    let x11 = lerp(h(0.0, 1.0, 1.0), h(1.0, 1.0, 1.0), u.x);
+    lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z)
 }
 
 fn planet_noise(p: DVec3) -> f64 {

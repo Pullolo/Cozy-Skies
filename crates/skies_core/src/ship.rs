@@ -123,13 +123,16 @@ pub fn interceptor() -> AircraftParams {
         lift_up: w * 1.9,
         lift_down: w * 0.8,
         side: w * 1.2,
-        retro: w * 1.2,
+        retro: w * 2.5,
         torque: Vec3::new(180_000.0, 160_000.0, 110_000.0),
         assist_tau: 0.45,
         strafe_speed: 25.0,
         climb_speed: 22.0,
         hover_speed: 30.0,
         vector_tau: 0.22,
+        entry_speed: 550.0,
+        entry_slope: 0.045,
+        entry_decel: 5.0 * atmosphere::GRAVITY,
     });
     p
 }

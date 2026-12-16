@@ -27,6 +27,9 @@ pub struct Clouds {
     clouds: Vec<(Vec3, f32, usize, usize)>,
     /// how deep the camera is inside a cloud (0..1), for the white-out
     inside: Cell<f32>,
+    /// sunlit and shadowed colour
+    lit: [f32; 3],
+    shadow: [f32; 3],
 }
 
 const FADE_START: f32 = 13_000.0;
@@ -37,8 +40,7 @@ const SHADOW: [f32; 3] = [0.52, 0.57, 0.67];
 impl Clouds {
     pub fn new(t: &Terrain, sun: Vec3) -> Clouds {
         let mut rng = Rng::new(t.seed as u64 ^ 0xC10D);
-        let mut puffs = Vec::new();
-        let mut clouds = Vec::new();
+        let mut c = Clouds::empty(LIT, SHADOW);
         let cell = 2600.0;
         let n = 22;
         let half = n as f32 * cell * 0.5;
@@ -65,6 +67,23 @@ impl Clouds {
                 if base + height > 2700.0 && base > 1700.0 {
                     continue;
                 }
+                c.add(&mut rng, Vec3::new(cx, base, cz), rad, height, sun);
+            }
+        }
+        c
+    }
+
+    /// No clouds yet, in these colours (sunlit, shadowed)
+    pub fn empty(lit: [f32; 3], shadow: [f32; 3]) -> Clouds {
+        Clouds { puffs: Vec::new(), clouds: Vec::new(), inside: Cell::new(0.0), lit, shadow }
+    }
+
+    /// One cumulus: base centre, radius, height; shaded for the sun direction
+    pub fn add(&mut self, rng: &mut Rng, at: Vec3, rad: f32, height: f32, sun: Vec3) {
+        let (cx, base, cz) = (at.x, at.y, at.z);
+        let puffs = &mut self.puffs;
+        {
+            {
                 let first = puffs.len();
                 let np = 14 + (rad / 30.0) as usize;
                 let stretch = rng.range(0.6, 0.9);
@@ -87,10 +106,14 @@ impl Clouds {
                     puffs.push(Puff { pos, r, light, base: false });
                 }
                 puffs.push(Puff { pos: Vec3::new(cx, base + 15.0, cz), r: rad * 0.85, light: 0.0, base: true });
-                clouds.push((Vec3::new(cx, base + height * 0.5, cz), rad * 1.4 + height, first, puffs.len()));
+                self.clouds.push((Vec3::new(cx, base + height * 0.5, cz), rad * 1.4 + height, first, puffs.len()));
             }
         }
-        Clouds { puffs, clouds, inside: Cell::new(0.0) }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.clouds.len()
     }
 
     /// Centre and radius of the cloud nearest to `p` (test hooks / logging)
@@ -139,6 +162,8 @@ impl Clouds {
             (a.cos(), a.sin())
         });
         let sun = env.sun_dir;
+        // (unlit: dimmed on the night side)
+        let dim = 1.0 - 0.85 * env.night;
         for &(d, k) in &vis {
             let p = &self.puffs[k];
             // distance fade and close-up fade (the white-out takes over inside)
@@ -150,7 +175,7 @@ impl Clouds {
             let core = if p.base { 0.8 } else { 0.96 } * fade;
             let shade = |dir: Vec3, extra: f32| -> [f32; 3] {
                 let l = if p.base { 0.0 } else { (p.light + 0.3 * dir.dot(sun) + 0.12 * dir.y + extra).clamp(0.0, 1.0) };
-                std::array::from_fn(|c| SHADOW[c] + (LIT[c] - SHADOW[c]) * l)
+                std::array::from_fn(|c| (self.shadow[c] + (self.lit[c] - self.shadow[c]) * l) * dim)
             };
             let base = verts.len() as u16;
             let to_eye = (eye - p.pos).normalize_or(Vec3::Y);
@@ -184,7 +209,7 @@ impl Clouds {
         // white-out inside a cloud: a screen-filling quad just in front of the camera
         let w = smoothstep(0.0, 0.45, self.inside.get()) * 0.93;
         if w > 0.01 {
-            let c = std::array::from_fn::<f32, 3, _>(|i| SHADOW[i] + (LIT[i] - SHADOW[i]) * 0.75);
+            let c = std::array::from_fn::<f32, 3, _>(|i| self.shadow[i] + (self.lit[i] - self.shadow[i]) * 0.75);
             let col = [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (w * 255.0) as u8];
             // beyond every camera's near plane (0.5 m), wide enough for any field of view
             let centre = eye + fwd * 0.7;

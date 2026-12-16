@@ -416,3 +416,43 @@ fn other_worlds_have_a_small_scale_surface() {
         assert!(max_step < 8.0, "cliff: {max_step:.1} m in 5 m");
     }
 }
+
+#[test]
+fn a_fast_dive_from_orbit_slows_in_the_air_and_brakes_in_time() {
+    // after a hyperjump: point 40 degrees down and boost until 40 km, then coast; the entry
+    // brake bleeds the speed through the air, and B (held from 3 km above the ground, nose
+    // level) stops the ship well above the ground
+    use skies_core::universe::{arrival, Place, Target, Universe};
+    let u = Universe::generate(7);
+    let target = Target { galaxy: 0, system: 0, place: Place::Planet(1) };
+    let loc = u.arrival_loc(&target);
+    let (pos, vel, fwd) = arrival(&u, &target, 500.0);
+    let mut r = Run::pad();
+    r.world.relief = u.planet(loc).relief;
+    r.world.traffic.clear();
+    r.world.place(pos, vel, fwd);
+    r.pilot = r.world.aircraft.controls;
+    r.pilot.gear_down = false;
+    let mut braking = false;
+    let mut at_10km = None;
+    let mut entry_max: f32 = 0.0;
+    r.fly(260.0, |a, c| {
+        let alt = planet::altitude(a.pos);
+        if alt < 10_000.0 && at_10km.is_none() {
+            at_10km = Some(a.vel.length());
+        }
+        entry_max = entry_max.max(a.entry_brake);
+        braking |= a.tele.radar_alt < 3000.0 && alt < 20_000.0;
+        c.throttle = if alt > 40_000.0 && !braking { 1.0 } else { 0.0 };
+        c.airbrake = braking;
+        let ang = if braking { 0f32 } else { 40.0 };
+        let up = planet::up_at(a.pos);
+        (level(a) * ang.to_radians().cos() - up * ang.to_radians().sin()).normalize()
+    });
+    let a = r.a();
+    let v10 = at_10km.expect("never got down to 10 km");
+    println!("speed at 10 km {v10:.0} m/s, entry brake up to {entry_max:.2}, stopped at {:.0} m above the ground ({:.1} m/s)", a.tele.radar_alt, a.vel.length());
+    assert!(entry_max > 0.5, "the entry brake never worked hard: {entry_max:.2}");
+    assert!(v10 < 1200.0, "too fast at 10 km: {v10:.0} m/s");
+    assert!(a.vel.length() < 5.0 && a.tele.radar_alt > 800.0, "not stopped in time: {:.0} m/s at {:.0} m", a.vel.length(), a.tele.radar_alt);
+}

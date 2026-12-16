@@ -223,6 +223,8 @@ pub struct Aircraft {
     /// moves with it, so it comes down from orbit at the speed it flew relative to the orbit
     /// and climbs back into orbit the same way
     pub ref_blend: f32,
+    /// 0..1 how hard the entry brake works (in the air, coming in too fast)
+    pub entry_brake: f32,
     /// Last applied controls (after G-LOC override)
     pub controls: ControlInputs,
     pub surfaces: SurfaceState,
@@ -299,6 +301,7 @@ impl Aircraft {
             rcs_torque: Vec3::ZERO,
             ref_orbit: None,
             ref_blend: 0.0,
+            entry_brake: 0.0,
             params,
         };
         a.gear_cmd_prev = a.controls.gear_down;
@@ -797,6 +800,25 @@ impl Aircraft {
                         self.vel_lo = Vec3::ZERO;
                     }
                 }
+            }
+        }
+        // entry brake (in the air, assist on): coming in from space too fast for the height,
+        // the speed through the air (the planet frame) bleeds off towards a safe speed, so a
+        // dive from orbit slows by itself before the thick air and the ground
+        self.entry_brake = 0.0;
+        if let Some(th) = &p.thrusters
+            && ctl.assist
+            && !on_ground
+            && th.entry_decel > 0.0
+        {
+            let air = 1.0 - atmosphere::space_factor(alt);
+            let speed = self.vel.length();
+            let safe = th.entry_speed + th.entry_slope * alt.max(0.0);
+            if air > 0.0 && speed > safe {
+                let decel = ((speed - safe) / 2.0).min(th.entry_decel) * air;
+                self.vel *= (speed - decel * dt).max(safe) / speed;
+                self.vel_lo = Vec3::ZERO;
+                self.entry_brake = (decel / th.entry_decel).clamp(0.0, 1.0);
             }
         }
         let (q, e) = two_sum(self.pos, (self.vel + self.vel_lo) * dt + self.pos_lo);

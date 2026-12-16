@@ -116,6 +116,13 @@ pub struct ThrusterParams {
     /// Vector drive (space, assist on): time constant of the velocity swinging onto the
     /// nose (s), 0 for none
     pub vector_tau: f32,
+    /// Entry brake (in the air, assist on): above the safe speed for the altitude
+    /// (`entry_speed` m/s at sea level, plus `entry_slope` m/s per metre of height) the
+    /// assist bleeds off speed, at most `entry_decel` (m/s^2), fading in from the edge of
+    /// space; 0 decel for none
+    pub entry_speed: f32,
+    pub entry_slope: f32,
+    pub entry_decel: f32,
 }
 
 /// All aircraft constants.

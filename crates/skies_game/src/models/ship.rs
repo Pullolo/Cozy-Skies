@@ -22,6 +22,8 @@ pub struct ShipPose {
     pub rcs: Vec3,
     pub torque: Vec3,
     pub time: f32,
+    /// 0..1 entry heating (the entry brake at work): a glowing sheath around the nose
+    pub heat: f32,
 }
 
 impl ShipPose {
@@ -34,6 +36,7 @@ impl ShipPose {
             rcs: a.rcs,
             torque: a.rcs_torque,
             time,
+            heat: a.entry_brake,
         }
     }
 }
@@ -502,7 +505,47 @@ impl ShipModel {
         if d_plume <= d_glass {
             gpu.draw_builder(&plume, view, env, model, &plume_p, 1);
         }
+        if pose.heat > 0.02 {
+            let sheath = build_sheath(pose.heat, pose.time);
+            gpu.draw_builder(&sheath, view, env, model, &plume_p, 1);
+        }
     }
+}
+
+/// Entry heating: a glowing bow-shock sheath wrapped around the nose and trailing past the
+/// wings, flickering, brighter the harder the entry brake works
+fn build_sheath(heat: f32, time: f32) -> MeshBuilder {
+    let mut m = MeshBuilder::new();
+    let flick = 1.0 + 0.08 * (time * 41.0).sin() + 0.05 * (time * 73.0 + 1.3).sin();
+    let a0 = (0.55 * heat.min(1.0)) * flick;
+    let n = 16;
+    let sm = loft::Smooth { along: true, around: true, crease_cos: -1.0 };
+    // outer sheath: from just ahead of the nose, opening out behind the craft
+    let prof: Vec<(f32, f32)> = (0..=n)
+        .map(|i| {
+            let s = i as f32 / n as f32;
+            (-8.4 + s * (17.0 + 6.0 * heat), 0.25 + 6.2 * s.powf(0.55) * (0.8 + 0.2 * heat))
+        })
+        .collect();
+    loft::lathe_z(&mut m, Mat4::IDENTITY, &prof, 24, 0.0, sm, &mut |i, j| {
+        let s = i as f32 / n as f32;
+        let streak = 0.75 + 0.25 * ((j as f32 * 2.3 + time * 9.0).sin() * (s * 11.0 - time * 25.0).sin()).abs();
+        // white-hot at the nose, orange, then a faint pink tail
+        let c = if s < 0.25 { [1.0, 0.92 - s * 0.8, 0.7 - s * 1.6] } else { [1.0, 0.72 - (s - 0.25) * 0.35, 0.3 + (s - 0.25) * 0.4] };
+        rgba(c, a0 * (1.0 - s).powf(1.4) * streak)
+    });
+    // a bright cap over the nose
+    let cap: Vec<(f32, f32)> = (0..=6)
+        .map(|i| {
+            let s = i as f32 / 6.0;
+            (-7.9 + s * 2.6, 0.05 + 1.1 * s.sqrt())
+        })
+        .collect();
+    loft::lathe_z(&mut m, Mat4::IDENTITY, &cap, 16, 0.0, sm, &mut |i, _| {
+        let s = i as f32 / 6.0;
+        rgba([1.0, 0.95, 0.85], a0 * 1.3 * (1.0 - s))
+    });
+    m
 }
 
 /// The drive's plasma plume: a short translucent blue cone with bright bands, longer in boost

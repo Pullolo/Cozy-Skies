@@ -153,6 +153,18 @@ struct PlanetUniforms {
     fog_color: [f32; 3],
     air_color: [f32; 3],
     params: [f32; 4],
+    cloud_col: [f32; 3],
+    cloud: [f32; 4],
+}
+
+/// The planet's cloud layer as seen from above: colour (sunlit), cover 0..1, noise seed and
+/// how visible the layer is (faded out low down, where the cumulus take over)
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CloudLayer {
+    pub color: [f32; 3],
+    pub cover: f32,
+    pub seed: f32,
+    pub vis: f32,
 }
 
 fn planet_meta() -> ShaderMeta {
@@ -167,6 +179,8 @@ fn planet_meta() -> ShaderMeta {
                 UniformDesc::new("fog_color", UniformType::Float3),
                 UniformDesc::new("air_color", UniformType::Float3),
                 UniformDesc::new("params", UniformType::Float4),
+                UniformDesc::new("cloud_col", UniformType::Float3),
+                UniformDesc::new("cloud", UniformType::Float4),
             ],
         },
     }
@@ -1159,14 +1173,14 @@ impl Gpu {
     /// `cam` are in the planet frame (camera relative to the centre); `haze` is the fog
     /// density near the ground.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_planet(&mut self, mesh: &GpuMesh, view: &View, model: Mat4, sun: Vec3, cam: Vec3, fog_color: [f32; 3], haze: f32, space: f32) {
+    pub fn draw_planet(&mut self, mesh: &GpuMesh, view: &View, model: Mat4, sun: Vec3, cam: Vec3, fog_color: [f32; 3], haze: f32, space: f32, clouds: CloudLayer) {
         if self.target == Target::Shadow {
             return;
         }
         let ctx = ctx();
         ctx.apply_pipeline(&self.planet_pipe);
         depth_mask_on();
-        let u = PlanetUniforms { view_proj: view.view_proj, model, sun_dir: sun.to_array(), cam_pos: cam.to_array(), fog_color, air_color: self.space.air, params: [if self.target == Target::Scene { 1.0 } else { 0.0 }, haze, space, skies_core::planet::RADIUS] };
+        let u = PlanetUniforms { view_proj: view.view_proj, model, sun_dir: sun.to_array(), cam_pos: cam.to_array(), fog_color, air_color: self.space.air, params: [if self.target == Target::Scene { 1.0 } else { 0.0 }, haze, space, skies_core::planet::RADIUS], cloud_col: clouds.color, cloud: [clouds.cover, clouds.seed, clouds.vis, 0.0] };
         ctx.apply_uniforms(UniformsSource::table(&u));
         for c in &mesh.chunks {
             ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: vec![] });

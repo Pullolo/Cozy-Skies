@@ -331,6 +331,7 @@ async fn main() {
     let mut nav = Nav::default();
     // the close-up ground of the other worlds
     let mut surface = scene::surface::Surface::new();
+    let mut world_clouds = scene::world_clouds::WorldClouds::new();
     nav.start(&space);
     nav.course = hooks.course;
     let mut map = hud::map::MapState::new();
@@ -371,7 +372,12 @@ async fn main() {
             let h = planet::relief_at(&terrain, &world.relief, u).ground as f64;
             let east = glam::DVec3::Y.cross(u).normalize();
             let fwd = (east * 0.97 - u * 0.25).normalize();
-            world.place(u * (planet::RADIUS_F64 + h.max(0.0) + alt), east * 160.0, fwd);
+            // SKIES_GOTO_SPEED: along the nose (160 m/s level by default)
+            let vel = match std::env::var("SKIES_GOTO_SPEED").ok().and_then(|v| v.parse::<f64>().ok()) {
+                Some(v) => fwd * v,
+                None => east * 160.0,
+            };
+            world.place(u * (planet::RADIUS_F64 + h.max(0.0) + alt), vel, fwd);
             world.rebased = None;
         }
         input.reset(world.aircraft.controls);
@@ -591,6 +597,8 @@ async fn main() {
         surface.update(world_here.relief, world_here.kind, world.frame.to_planet(view.eye), &terrain, &mut gpu);
         // light: the sun is fixed in the planet (= home) frame; daylight where the eye is
         let sun_planet = if space.at_home() { scene.env.sun_dir } else { space.sun_dir() };
+        let cloud_seed = cloud_seed(space.loc);
+        world_clouds.update(&terrain, &world_here.relief, &space.look, cloud_seed, world.frame.to_planet(view.eye), sun_planet);
         let sun_local = world.frame.dir_to_local(sun_planet);
         let eye_up = planet::up_at(view.eye);
         // daylight: by the sun's height in the air, by the planet's shadow out in space
@@ -667,7 +675,8 @@ async fn main() {
         let planet_view = cam.view_range(aspect, p_near, p_far);
         let m_planet = Mat4::from_translation(Vec3::new(0.0, -planet::RADIUS, 0.0)) * Mat4::from_quat(world.frame.rot.inverse().as_quat());
         let cam_planet = world.frame.to_planet(view.eye).as_vec3();
-        gpu.draw_planet(&space.planet.mesh, &planet_view, m_planet, sun_planet, cam_planet, env.fog_color, env.fog_density, gpu.space.space);
+        let cloud_layer = render::gpu::CloudLayer { color: space.look.cloud_lit, cover: space.look.cloud_cover, seed: cloud_seed, vis: smoothstep(9_000.0, 22_000.0, eye_alt) };
+        gpu.draw_planet(&space.planet.mesh, &planet_view, m_planet, sun_planet, cam_planet, env.fog_color, env.fog_density, gpu.space.space, cloud_layer);
         space.draw_own_rings(&mut gpu, &planet_view, &env, m_planet);
         gpu.clear_depth();
         if near_home {
@@ -684,6 +693,9 @@ async fn main() {
         // transparent: the clouds (far), then smoke, fire and vapour (near)
         if near_home && eye_alt < 15_000.0 {
             scene.draw_alpha(&mut gpu, &scene_view, &scene_env);
+        }
+        if !space.at_home() && eye_alt < scene::world_clouds::MAX_ALT {
+            world_clouds.draw(&mut gpu, &view, &env, &world.frame);
         }
         // canopy glass and flames
         if ship {
@@ -819,6 +831,11 @@ fn apply_look(space: &space::Space, scene: &mut Scene) {
 
 /// Hyperjump arrival: switch the world to the target's planet and put the ship where the
 /// course ends (coasting in orbit, next to a point of interest, or facing a black hole)
+/// Noise seed of a world's clouds (the same for the layer seen from above and the cumulus)
+fn cloud_seed(l: skies_core::universe::Loc) -> f32 {
+    ((l.galaxy * 131 + l.system * 37 + l.planet * 11) % 89) as f32 * 1.37 + 0.5
+}
+
 fn arrive(t: Target, space: &mut space::Space, world: &mut World, terrain: &Arc<Terrain>, gpu: &mut Gpu, scene: &mut Scene, nav: &mut Nav) {
     let loc = space.uni.arrival_loc(&t);
     space.go_to(loc, terrain, gpu);

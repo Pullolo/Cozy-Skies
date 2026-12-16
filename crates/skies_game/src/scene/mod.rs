@@ -16,6 +16,7 @@ mod settle;
 pub mod surface;
 mod terrain;
 mod trees;
+pub mod world_clouds;
 
 use crate::render::gpu::{DrawParams, Environment, Gpu, GpuMesh, View};
 use crate::render::mesh::{mix, MeshBuilder};

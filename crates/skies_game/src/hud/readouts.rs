@@ -94,6 +94,10 @@ pub(super) fn draw(h: &Hud, p: &mut Painter) {
         right(p, if on { "ASSIST" } else { "ASSIST OFF" }, row_below(2.4), T_DATA, if on { ink } else { ink.fade(if h.blink(1.5, 0.7) { 1.0 } else { 0.4 }) });
         let lim = if h.s.limiter { "LIM ON" } else { "LIM OFF" };
         right(p, lim, row_below(3.4), T_DATA, if h.s.limiter { dim } else { ink });
+        if a.entry_brake > 0.02 {
+            let hot = Ink { core: Color::new(1.0, 0.66, 0.32, ink.core.a), glow: Color::new(1.0, 0.45, 0.15, ink.glow.a), ..ink };
+            right(p, "ENTRY BRAKE", row_below(4.6), T_DATA, if h.blink(0.8, 0.6) { hot } else { hot.fade(0.55) });
+        }
         orbit(h, p);
         return;
     }

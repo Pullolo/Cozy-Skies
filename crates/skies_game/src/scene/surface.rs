@@ -27,14 +27,18 @@ const CELL0: f64 = 30.0;
 /// Half size of every level in its own cells (the finer level fills the middle quarter)
 const HALF: i64 = 48;
 const LEVELS: usize = 3;
+/// The coarsest level fades out from this ring (its cells) to its edge
+const RIM0: i64 = HALF - 14;
 /// Spacing of the prop lattice (m) and how far out props go (m)
 const PROP_CELL: f64 = 42.0;
 const PROP_RANGE: f64 = 1350.0;
 /// No patch above this altitude (the planet mesh is enough)
 const MAX_ALT: f32 = 90_000.0;
+/// Fully there below this altitude (fading in from `MAX_ALT`)
+const FADE_ALT: f32 = 65_000.0;
 
 /// Cube-sphere face direction (the same warp as the planet mesh)
-fn face_dir(face: usize, a: f64, b: f64) -> DVec3 {
+pub(super) fn face_dir(face: usize, a: f64, b: f64) -> DVec3 {
     let (a, b) = ((a * FRAC_PI_4).tan(), (b * FRAC_PI_4).tan());
     let v = match face {
         0 => DVec3::new(1.0, b, -a),
@@ -48,7 +52,7 @@ fn face_dir(face: usize, a: f64, b: f64) -> DVec3 {
 }
 
 /// Face and face coordinates of a direction (inverse of `face_dir`)
-fn face_of(d: DVec3) -> (usize, f64, f64) {
+pub(super) fn face_of(d: DVec3) -> (usize, f64, f64) {
     let ax = d.abs();
     let (face, m) = if ax.x >= ax.y && ax.x >= ax.z {
         (if d.x > 0.0 { 0 } else { 1 }, ax.x)
@@ -70,7 +74,7 @@ fn face_of(d: DVec3) -> (usize, f64, f64) {
 }
 
 /// Face units per metre (at the face centre)
-fn units(m: f64) -> f64 {
+pub(super) fn units(m: f64) -> f64 {
     m / (RADIUS_F64 * FRAC_PI_4)
 }
 
@@ -111,6 +115,7 @@ struct Built {
     layout: Layout,
     origin: DVec3,
     ground: MeshBuilder,
+    rim: MeshBuilder,
     props: MeshBuilder,
     glow: MeshBuilder,
 }
@@ -119,6 +124,7 @@ struct Patch {
     layout: Layout,
     origin: DVec3,
     ground: GpuMesh,
+    rim: GpuMesh,
     props: GpuMesh,
     glow: GpuMesh,
 }
@@ -160,7 +166,7 @@ impl Surface {
             match rx.try_recv() {
                 Ok(b) => {
                     self.job = None;
-                    let p = Patch { layout: b.layout, origin: b.origin, ground: gpu.upload(&b.ground), props: gpu.upload(&b.props), glow: gpu.upload(&b.glow) };
+                    let p = Patch { layout: b.layout, origin: b.origin, ground: gpu.upload(&b.ground), rim: gpu.upload(&b.rim), props: gpu.upload(&b.props), glow: gpu.upload(&b.glow) };
                     if let Some(old) = self.patch.replace(p) {
                         free(gpu, old);
                     }
@@ -207,15 +213,31 @@ impl Surface {
         let q = Quat::from_xyzw(inv.x as f32, inv.y as f32, inv.z as f32, inv.w as f32);
         let model = Mat4::from_rotation_translation(q, t.as_vec3());
         let ground = DrawParams { cast_shadow: false, receive_shadow: false, ..Default::default() };
-        gpu.draw(&p.ground, view, env, model, &ground, false);
+        // fades in on the way down (and the outer band always fades into the planet mesh)
+        let fade = 1.0 - smooth01((planet::altitude(view.eye) - FADE_ALT) / (MAX_ALT - FADE_ALT));
+        if fade <= 0.0 {
+            return;
+        }
+        if fade < 1.0 {
+            gpu.draw(&p.ground, view, env, model, &DrawParams { tint: [1.0, 1.0, 1.0, fade], ..ground }, true);
+        } else {
+            gpu.draw(&p.ground, view, env, model, &ground, false);
+        }
+        gpu.draw(&p.rim, view, env, model, &DrawParams { tint: [1.0, 1.0, 1.0, fade], ..ground }, true);
         gpu.draw(&p.props, view, env, model, &DrawParams { cull_dist: 6000.0, ..ground }, false);
         let k = 1.4 + 1.2 * env.night;
         gpu.draw(&p.glow, view, env, model, &DrawParams { tint: [k, k, k, 1.0], unlit: 1.0, cull_dist: 9000.0, ..ground }, false);
     }
 }
 
+fn smooth01(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 fn free(gpu: &mut Gpu, p: Patch) {
     gpu.free(p.ground);
+    gpu.free(p.rim);
     gpu.free(p.props);
     gpu.free(p.glow);
 }
@@ -233,19 +255,23 @@ fn build(t: &Terrain, r: &Relief, kind: WorldKind, layout: Layout) -> Built {
     let look = PlanetLook::of(kind);
     let origin = layout.origin();
     let mut ground = MeshBuilder::new();
+    let mut rim = MeshBuilder::new();
     for l in 0..LEVELS {
-        build_level(t, r, &look, layout, l, origin, &mut ground);
+        build_level(t, r, &look, layout, l, origin, &mut ground, &mut rim);
     }
     let mut props = MeshBuilder::new();
     let mut glow = MeshBuilder::new();
     build_props(t, r, kind, layout, origin, &mut props, &mut glow);
-    Built { layout, origin, ground, props, glow }
+    Built { layout, origin, ground, rim, props, glow }
 }
 
 /// One level of the patch: (2 HALF + 1)^2 vertices in tiles of 24 cells, with the middle cut
 /// out for the finer level and the outer rim stitched to the coarser one (its vertices put on
-/// the coarse edges, so there are no cracks); the coarsest level gets a skirt
-fn build_level(t: &Terrain, r: &Relief, look: &PlanetLook, layout: Layout, l: usize, origin: DVec3, out: &mut MeshBuilder) {
+/// the coarse edges, so there are no cracks); the outer band of the coarsest level goes to
+/// `rim` instead, with vertex alpha fading to 0 at the edge, so the patch melts into the
+/// planet mesh instead of ending at a hard line
+#[allow(clippy::too_many_arguments)]
+fn build_level(t: &Terrain, r: &Relief, look: &PlanetLook, layout: Layout, l: usize, origin: DVec3, out: &mut MeshBuilder, rim: &mut MeshBuilder) {
     let cell = CELL0 * 4f64.powi(l as i32);
     let s = units(cell);
     let (ca, cb) = layout.centre(l);
@@ -308,11 +334,13 @@ fn build_level(t: &Terrain, r: &Relief, look: &PlanetLook, layout: Layout, l: us
         Vertex { pos: pos[k].as_vec3().to_array(), normal: n3.to_array(), color: rgb(c) }
     };
     let tile = 24;
+    let outer = l + 1 == LEVELS;
     let mut t0 = -n;
     while t0 < n {
         let mut s0 = -n;
         while s0 < n {
             let mut ch = MeshChunk { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN), ..Default::default() };
+            let mut chr = MeshChunk { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN), ..Default::default() };
             let (i1, j1) = ((s0 + tile).min(n), (t0 + tile).min(n));
             let cols = (i1 - s0 + 1) as usize;
             for j in t0..=j1 {
@@ -322,8 +350,17 @@ fn build_level(t: &Terrain, r: &Relief, look: &PlanetLook, layout: Layout, l: us
                     ch.min = ch.min.min(p);
                     ch.max = ch.max.max(p);
                     ch.vertices.push(v);
+                    if outer {
+                        let ring = i.abs().max(j.abs()) as f32;
+                        let a = 1.0 - smooth01((ring - RIM0 as f32) / (n - RIM0) as f32);
+                        let mut v = v;
+                        v.color[3] = (a * 255.0).round() as u8;
+                        chr.vertices.push(v);
+                    }
                 }
             }
+            chr.min = ch.min;
+            chr.max = ch.max;
             for j in t0..j1 {
                 for i in s0..i1 {
                     if let Some(((hi0, hi1), (hj0, hj1))) = hole
@@ -338,52 +375,19 @@ fn build_level(t: &Terrain, r: &Relief, look: &PlanetLook, layout: Layout, l: us
                     let b = a + 1;
                     let c = a + cols as u16;
                     let d = c + 1;
-                    ch.indices.extend_from_slice(&[a, b, c, b, d, c]);
+                    let in_rim = outer && (i.abs().max((i + 1).abs()).max(j.abs()).max((j + 1).abs())) > RIM0;
+                    if in_rim { &mut chr } else { &mut ch }.indices.extend_from_slice(&[a, b, c, b, d, c]);
                 }
             }
             if !ch.indices.is_empty() {
                 out.chunks.push(ch);
             }
+            if !chr.indices.is_empty() {
+                rim.chunks.push(chr);
+            }
             s0 += tile;
         }
         t0 += tile;
-    }
-    // skirt under the outermost rim, so the edge against the planet mesh never shows a gap
-    if l + 1 == LEVELS {
-        let mut ch = MeshChunk { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN), ..Default::default() };
-        let mut ring: Vec<(i64, i64)> = Vec::new();
-        for k in -n..n {
-            ring.push((k, -n));
-        }
-        for k in -n..n {
-            ring.push((n, k));
-        }
-        for k in (-n + 1..=n).rev() {
-            ring.push((k, n));
-        }
-        for k in (-n + 1..=n).rev() {
-            ring.push((-n, k));
-        }
-        for &(i, j) in &ring {
-            let top = vertex(i, j);
-            let (u, _, _) = info[idx(i, j)];
-            let mut bottom = top;
-            let p = pos[idx(i, j)] - u * 600.0;
-            bottom.pos = p.as_vec3().to_array();
-            for v in [top, bottom] {
-                let p = Vec3::from(v.pos);
-                ch.min = ch.min.min(p);
-                ch.max = ch.max.max(p);
-                ch.vertices.push(v);
-            }
-        }
-        // (the opaque pipeline draws both sides)
-        let m = ring.len() as u16;
-        for k in 0..m {
-            let (a, b) = (k * 2, ((k + 1) % m) * 2);
-            ch.indices.extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
-        }
-        out.chunks.push(ch);
     }
 }
 
